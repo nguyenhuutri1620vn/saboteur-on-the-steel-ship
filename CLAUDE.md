@@ -64,11 +64,16 @@ Every library and service must be **free**. Do not add paid dependencies or SaaS
 ## Common commands
 
 ```bash
-# Server: build the Go plugin and run Nakama + Postgres
-cd infra && docker compose up --build
+# Server: build the Go plugin and run Nakama + Postgres (works without infra/.env)
+cd infra && docker compose up --build -d
+# Check the plugin is loaded
+curl -s "http://127.0.0.1:7350/v2/rpc/healthcheck?http_key=defaulthttpkey&unwrap" -d '{}'
+# Nakama console: http://localhost:7351 (admin / localconsole in dev)
 
-# Client: run the dev server, open it on a phone on the same Wi-Fi
-cd client && npm install && npm run dev -- --host
+# Client: install with npm 11 (npm 10 crashes resolving peer deps), then run the dev server
+cd client && npx npm@11 install && npm run dev -- --host
+# Phone on the same Wi-Fi: open http://<mac-lan-ip>:5173 (Vite prints the URL;
+# it picks another port if 5173 is busy). The client reaches Nakama on the same host.
 
 # Checks
 cd client && npm run typecheck && npm run lint && npm test

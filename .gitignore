@@ -4,3 +4,4 @@ dist/
 *.so
 .DS_Store
 .superpowers/
+.playwright-mcp/
