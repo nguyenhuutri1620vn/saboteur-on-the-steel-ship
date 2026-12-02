@@ -1,0 +1,45 @@
+# Local dev stack: Postgres + Nakama with the Steel Mutiny Go plugin.
+# Every variable has a dev default, so this works without infra/.env.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nakama
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localdb}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "nakama"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  nakama:
+    build:
+      context: ..
+      dockerfile: infra/nakama/Dockerfile
+      args:
+        NAKAMA_VERSION: ${NAKAMA_VERSION:-3.42.0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - >
+        /nakama/nakama migrate up
+        --database.address postgres:${POSTGRES_PASSWORD:-localdb}@postgres:5432/nakama &&
+        exec /nakama/nakama --config /nakama/data/local.yml
+        --database.address postgres:${POSTGRES_PASSWORD:-localdb}@postgres:5432/nakama
+        --socket.server_key ${NAKAMA_SERVER_KEY:-defaultkey}
+        --runtime.http_key ${NAKAMA_HTTP_KEY:-defaulthttpkey}
+        --console.username ${NAKAMA_CONSOLE_USER:-admin}
+        --console.password ${NAKAMA_CONSOLE_PASSWORD:-localconsole}
+    ports:
+      - "7349:7349"
+      - "7350:7350"
+      - "7351:7351"
+    restart: unless-stopped
+
+volumes:
+  pgdata:

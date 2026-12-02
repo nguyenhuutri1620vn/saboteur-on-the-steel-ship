@@ -1,0 +1,9 @@
+# Nakama config for local development. Keys and credentials are passed as flags
+# from docker-compose.yml (overridable via infra/.env), never stored here.
+name: steelmutiny-dev
+logger:
+  level: DEBUG
+session:
+  token_expiry_sec: 7200
+runtime:
+  path: /nakama/data/modules
