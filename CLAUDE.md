@@ -82,6 +82,11 @@ cd client && npx npm@11 install && npm run dev -- --host
 # Checks
 cd client && npm run typecheck && npm run lint && npm test
 cd server && go test ./... && go vet ./...
+
+# After changing movement or the ship layout (keep Go and TS in lockstep):
+cp client/src/shared/shipLayout.json server/movement/ship_layout.json
+cd server && go test ./movement -run TestParityGolden -update   # regenerates client/src/shared/movementGolden.json
+cd client && npm test                                            # TS must reproduce the golden file exactly
 ```
 
 Update this section when new scripts are added.

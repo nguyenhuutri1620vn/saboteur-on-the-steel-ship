@@ -114,8 +114,9 @@ describe("Room", () => {
     push(12345, {});
     push(OpCode.STATE_LOBBY, lobby);
     push(OpCode.GAME_ERROR, { code: "not_host", message: "m" });
-    push(OpCode.GAME_STARTED, {});
+    push(OpCode.GAME_STARTED, { players: [{ id: "u2", name: "Bob" }, { id: "u1", name: "Ann" }] });
     expect(onLobbyState).toHaveBeenCalledTimes(1);
+    expect(res.room.mySlot).toBe(1);
     expect(onError).toHaveBeenCalledWith({ code: "not_host", message: "m" });
     expect(onGameStarted).toHaveBeenCalledTimes(1);
     expect(res.room.started).toBe(true);
@@ -145,6 +146,22 @@ describe("Room", () => {
     res.room.events = { onDisconnect };
     socket.ondisconnect(new Event("close"));
     expect(onDisconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Room in game", () => {
+  it("dispatches snapshots and sends inputs", async () => {
+    const { conn, socket, push } = fakeConn();
+    const res = await createRoom(conn, "Ann");
+    if (!res.ok) throw new Error("join failed");
+    const onSnapshot = vi.fn();
+    res.room.events = { onSnapshot };
+    socket.onmatchdata({ match_id: "m1", op_code: OpCode.STATE_SNAPSHOT, data: new TextEncoder().encode("[5,1,0]") } as MatchData);
+    push(OpCode.STATE_SNAPSHOT, { not: "an array" });
+    expect(onSnapshot).toHaveBeenCalledWith({ tick: 5, ackSeq: 1, players: [] });
+    expect(onSnapshot).toHaveBeenCalledTimes(1);
+    res.room.sendInput(3, 100, -20);
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.INPUT_MOVE, "[3,100,-20]");
   });
 });
 

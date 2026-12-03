@@ -4,10 +4,15 @@ import {
   JOIN_META_NAME,
   OpCode,
   Rpc,
+  encodeInputMove,
   parseGameError,
+  parseGameStarted,
   parseLobbyState,
+  parseSnapshot,
   type GameError,
+  type LobbyPlayer,
   type LobbyState,
+  type Snapshot,
 } from "../shared/protocol";
 import type { Connection } from "./connection";
 
@@ -16,6 +21,7 @@ export interface RoomEvents {
   onGameStarted?(): void;
   onError?(error: GameError): void;
   onDisconnect?(): void;
+  onSnapshot?(snapshot: Snapshot): void;
 }
 
 export type RoomResult = { ok: true; room: Room } | { ok: false; message: string };
@@ -35,6 +41,8 @@ export class Room {
   events: RoomEvents = {};
   lastState: LobbyState | null = null;
   started = false;
+  /** Players in slot order, from GAME_STARTED. */
+  slots: LobbyPlayer[] = [];
   private left = false;
 
   constructor(
@@ -58,16 +66,36 @@ export class Room {
         this.events.onLobbyState?.(state);
         return;
       }
-      case OpCode.GAME_STARTED:
+      case OpCode.GAME_STARTED: {
+        const gs = parseGameStarted(d.data);
+        if (!gs) return console.warn("bad GAME_STARTED payload");
+        this.slots = gs.players;
         this.started = true;
         this.events.onGameStarted?.();
         return;
+      }
+      case OpCode.STATE_SNAPSHOT: {
+        const snap = parseSnapshot(d.data);
+        if (snap) this.events.onSnapshot?.(snap);
+        return;
+      }
       case OpCode.GAME_ERROR: {
         const err = parseGameError(d.data);
         if (err) this.events.onError?.(err);
         return;
       }
     }
+  }
+
+  /** Sends one tick of movement input. Fire-and-forget: a lost packet is corrected by reconciliation. */
+  sendInput(seq: number, ix: number, iz: number): void {
+    if (this.left) return;
+    this.conn.socket.sendMatchState(this.matchId, OpCode.INPUT_MOVE, encodeInputMove(seq, ix, iz)).catch(() => {});
+  }
+
+  /** My slot index, or -1 if not in the started game. */
+  get mySlot(): number {
+    return this.slots.findIndex((p) => p.id === this.myUserId);
   }
 
   requestStart(): Promise<void> {
