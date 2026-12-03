@@ -1,10 +1,15 @@
-import { Client, type Session } from "@heroiclabs/nakama-js";
+import { Client, type MatchData, type Session } from "@heroiclabs/nakama-js";
 import type { NetConfig } from "./config";
 
-/** The realtime socket subset this module uses. */
+/** The realtime socket subset the client uses; lets tests inject a fake. */
 export interface SocketLike {
   connect(session: Session, createStatus?: boolean): Promise<Session>;
   disconnect(fireDisconnectEvent: boolean): void;
+  joinMatch(matchId: string, token?: string, metadata?: Record<string, string>): Promise<unknown>;
+  leaveMatch(matchId: string): Promise<void>;
+  sendMatchState(matchId: string, opCode: number, data: string | Uint8Array): Promise<void>;
+  onmatchdata: (data: MatchData) => void;
+  ondisconnect: (evt: Event) => void;
 }
 
 /** The subset of the nakama-js Client this module uses; lets tests inject a fake. */

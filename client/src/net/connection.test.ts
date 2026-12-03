@@ -10,6 +10,11 @@ const socket = {
   disconnect: () => {
     disconnects++;
   },
+  joinMatch: async () => ({}),
+  leaveMatch: async () => {},
+  sendMatchState: async () => {},
+  onmatchdata: () => {},
+  ondisconnect: () => {},
 };
 
 function fakeClient(overrides: Partial<ClientLike> = {}): ClientLike {

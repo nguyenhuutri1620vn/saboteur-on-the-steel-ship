@@ -1,0 +1,157 @@
+import type { MatchData } from "@heroiclabs/nakama-js";
+import { describe, expect, it, vi } from "vitest";
+import { OpCode } from "../shared/protocol";
+import type { ClientLike, Connection, SocketLike } from "./connection";
+import { RoomMessages, createRoom, joinRoom, roomErrorMessage } from "./room";
+
+const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
+const lobby = {
+  code: "ABC234",
+  phase: "lobby",
+  hostId: "u1",
+  minPlayers: 2,
+  maxPlayers: 10,
+  players: [{ id: "u1", name: "Ann" }],
+};
+
+function fakeConn(opts: { rpc?: ClientLike["rpc"]; joinMatch?: SocketLike["joinMatch"] } = {}) {
+  const socket: SocketLike = {
+    connect: async () => ({}) as never,
+    disconnect: () => {},
+    joinMatch: vi.fn(opts.joinMatch ?? (async () => ({}))),
+    leaveMatch: vi.fn(async () => {}),
+    sendMatchState: vi.fn(async () => {}),
+    onmatchdata: () => {},
+    ondisconnect: () => {},
+  };
+  const client: ClientLike = {
+    authenticateDevice: async () => ({}) as never,
+    createSocket: () => socket,
+    rpc: vi.fn(
+      opts.rpc ??
+        (async (_s, id) =>
+          id === "create_room" ? { payload: { matchId: "m1", code: "ABC234" } } : { payload: { matchId: "m1" } }),
+    ),
+  };
+  const conn: Connection = { client, session: { user_id: "u1" } as never, socket };
+  const push = (op: number, data: unknown, matchId = "m1") =>
+    socket.onmatchdata({ match_id: matchId, op_code: op, data: enc(data) } as MatchData);
+  return { conn, socket, client, push };
+}
+
+describe("createRoom", () => {
+  it("creates then joins with the name as metadata", async () => {
+    const { conn, socket } = fakeConn();
+    const res = await createRoom(conn, "  Ann ");
+    expect(res.ok).toBe(true);
+    expect(socket.joinMatch).toHaveBeenCalledWith("m1", undefined, { name: "Ann" });
+    expect(res.ok && res.room.myUserId).toBe("u1");
+  });
+
+  it("rejects an empty name without calling the server", async () => {
+    const { conn, client } = fakeConn();
+    expect(await createRoom(conn, "   ")).toEqual({ ok: false, message: RoomMessages.invalidName });
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+});
+
+describe("joinRoom", () => {
+  it("normalizes the code before asking the server", async () => {
+    const { conn, client } = fakeConn();
+    const res = await joinRoom(conn, "abc-234", "Bob");
+    expect(res.ok).toBe(true);
+    expect(client.rpc).toHaveBeenCalledWith(conn.session, "find_room", { code: "ABC234" });
+  });
+
+  it("rejects a malformed code locally", async () => {
+    const { conn, client } = fakeConn();
+    expect(await joinRoom(conn, "ab1", "Bob")).toEqual({ ok: false, message: RoomMessages.invalidCode });
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
+  it("maps 404 to room not found", async () => {
+    const { conn } = fakeConn({
+      rpc: async () => {
+        throw { status: 404 };
+      },
+    });
+    expect(await joinRoom(conn, "ABC234", "Bob")).toEqual({ ok: false, message: RoomMessages.notFound });
+  });
+
+  it("passes through the server's join rejection and cleans up", async () => {
+    const { conn, socket } = fakeConn({
+      joinMatch: async () => {
+        throw { code: 3, message: "Game already started" };
+      },
+    });
+    expect(await joinRoom(conn, "ABC234", "Bob")).toEqual({ ok: false, message: "Game already started" });
+    expect(socket.leaveMatch).toHaveBeenCalledWith("m1");
+  });
+});
+
+describe("Room", () => {
+  it("keeps the STATE_LOBBY that arrives during the join", async () => {
+    const { conn, push } = fakeConn({
+      joinMatch: async () => {
+        push(OpCode.STATE_LOBBY, lobby);
+        return {};
+      },
+    });
+    const res = await createRoom(conn, "Ann");
+    expect(res.ok && res.room.lastState).toEqual(lobby);
+  });
+
+  it("dispatches events and ignores other matches and garbage", async () => {
+    const { conn, push } = fakeConn();
+    const res = await createRoom(conn, "Ann");
+    if (!res.ok) throw new Error("join failed");
+    const onLobbyState = vi.fn();
+    const onGameStarted = vi.fn();
+    const onError = vi.fn();
+    res.room.events = { onLobbyState, onGameStarted, onError };
+    push(OpCode.STATE_LOBBY, lobby, "other");
+    push(OpCode.STATE_LOBBY, { nope: 1 });
+    push(12345, {});
+    push(OpCode.STATE_LOBBY, lobby);
+    push(OpCode.GAME_ERROR, { code: "not_host", message: "m" });
+    push(OpCode.GAME_STARTED, {});
+    expect(onLobbyState).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith({ code: "not_host", message: "m" });
+    expect(onGameStarted).toHaveBeenCalledTimes(1);
+    expect(res.room.started).toBe(true);
+  });
+
+  it("sends GAME_START and stops dispatching after leave", async () => {
+    const { conn, socket, push } = fakeConn();
+    const res = await createRoom(conn, "Ann");
+    if (!res.ok) throw new Error("join failed");
+    await res.room.requestStart();
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.GAME_START, "");
+    const onLobbyState = vi.fn();
+    const onDisconnect = vi.fn();
+    res.room.events = { onLobbyState, onDisconnect };
+    await res.room.leave();
+    push(OpCode.STATE_LOBBY, lobby);
+    socket.ondisconnect(new Event("close"));
+    expect(onLobbyState).not.toHaveBeenCalled();
+    expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("reports a socket disconnect while in the room", async () => {
+    const { conn, socket } = fakeConn();
+    const res = await createRoom(conn, "Ann");
+    if (!res.ok) throw new Error("join failed");
+    const onDisconnect = vi.fn();
+    res.room.events = { onDisconnect };
+    socket.ondisconnect(new Event("close"));
+    expect(onDisconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("roomErrorMessage", () => {
+  it("falls back to a generic message", () => {
+    expect(roomErrorMessage(new TypeError("Failed to fetch"))).toBe(RoomMessages.generic);
+    expect(roomErrorMessage({ status: 500 })).toBe(RoomMessages.generic);
+    expect(roomErrorMessage(undefined)).toBe(RoomMessages.generic);
+  });
+});
