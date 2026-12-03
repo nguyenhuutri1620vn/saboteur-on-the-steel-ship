@@ -36,9 +36,9 @@ services:
         --console.username ${NAKAMA_CONSOLE_USER:-admin}
         --console.password ${NAKAMA_CONSOLE_PASSWORD:-localconsole}
     ports:
-      - "7349:7349"
-      - "7350:7350"
-      - "7351:7351"
+      - "127.0.0.1:7349:7349" # gRPC: local only
+      - "7350:7350" # HTTP + WebSocket: open to LAN so phones can connect
+      - "127.0.0.1:7351:7351" # console: local only (default credentials)
     restart: unless-stopped
 
 volumes:
