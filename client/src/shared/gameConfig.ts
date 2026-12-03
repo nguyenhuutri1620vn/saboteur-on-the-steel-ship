@@ -8,4 +8,6 @@ export const GameConfig = {
   runThreshold: 0.7,
   walkSpeed: 2.2,
   runSpeed: 4.5,
+  /** Speed multiplier while carrying a shell (T10); mirrors rules.CarrySpeedScale. */
+  carrySpeedScale: 0.6,
 } as const;

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/heroiclabs/nakama-common/runtime"
 
 	"steelmutiny/server/movement"
 	"steelmutiny/server/protocol"
+	"steelmutiny/server/rules"
 )
 
 // --- fakes ---
@@ -547,5 +549,170 @@ func TestRejoinMidGameResendsStartAndRole(t *testing.T) {
 	snaps := snapshotsTo(r.d, "s2b")
 	if last := snaps[len(snaps)-1]; last[1] != 1 {
 		t.Fatalf("new session's seq 1 not accepted: %v", last)
+	}
+}
+
+// --- tasks and voyage (M5) ---
+// In startedRoom Ann (u1) is the saboteur (intn returns 0) and Bob (u2) the only sailor,
+// so each of Bob's completed tasks is 25 % of the voyage.
+
+func placeAt(r *room, idx int, station string) {
+	st := movement.ShipLayout.FindStation(station)
+	if st == nil {
+		r.t.Fatalf("no station %s", station)
+	}
+	r.state.(*roomState).sim.Players[idx].State = movement.State{X: st.Pos[0], Z: st.Pos[1], Level: st.Level}
+}
+
+func stationMsg(p fakePresence, op int64, station string) fakeData {
+	return fakeData{p, op, []byte(`{"station":"` + station + `"}`)}
+}
+
+// doTask starts a step, waits waitTicks and completes it.
+func doTask(r *room, p fakePresence, station string, waitTicks int) {
+	r.loop(stationMsg(p, protocol.OpTaskStart, station))
+	for i := 0; i < waitTicks; i++ {
+		r.loop()
+	}
+	r.loop(stationMsg(p, protocol.OpTaskComplete, station))
+}
+
+func lastVoyage(t *testing.T, d *fakeDispatcher) int {
+	t.Helper()
+	s := d.last(protocol.OpStateVoyage)
+	if s == nil || s.to != nil {
+		t.Fatalf("STATE_VOYAGE missing or not broadcast: %+v", s)
+	}
+	var v protocol.Voyage
+	_ = json.Unmarshal(s.data, &v)
+	return v.Percent
+}
+
+func lastTaskState(t *testing.T, d *fakeDispatcher, session string) protocol.TaskState {
+	t.Helper()
+	for i := len(d.sent) - 1; i >= 0; i-- {
+		s := d.sent[i]
+		if s.op == protocol.OpTaskState {
+			if len(s.to) != 1 {
+				t.Fatalf("TASK_STATE must be private, sent to %d", len(s.to))
+			}
+			if s.to[0].GetSessionId() == session {
+				var ts protocol.TaskState
+				_ = json.Unmarshal(s.data, &ts)
+				return ts
+			}
+		}
+	}
+	t.Fatalf("no TASK_STATE for %s", session)
+	return protocol.TaskState{}
+}
+
+func TestStartSendsTaskListsAndEmptyVoyage(t *testing.T) {
+	r := startedRoom(t)
+	a, b := lastTaskState(t, r.d, "s1"), lastTaskState(t, r.d, "s2")
+	ab, _ := json.Marshal(a)
+	bb, _ := json.Marshal(b)
+	if !bytes.Equal(ab, bb) {
+		t.Fatalf("saboteur and sailor lists differ:\n%s\n%s", ab, bb)
+	}
+	if len(a.Tasks) != 4 || a.Tasks[2].ID != "T08" || len(a.Tasks[2].Steps) != 3 {
+		t.Fatalf("tasks = %+v", a.Tasks)
+	}
+	if lastVoyage(t, r.d) != 0 {
+		t.Fatal("voyage not 0")
+	}
+}
+
+func TestSailorTaskMovesVoyageAndPlaysEffect(t *testing.T) {
+	r := startedRoom(t)
+	placeAt(r, 1, "furnace")
+	doTask(r, bob, "furnace", 30)
+	if v := lastVoyage(t, r.d); v != 25 {
+		t.Fatalf("voyage = %d", v)
+	}
+	e := r.d.last(protocol.OpTaskEffect)
+	if e == nil || e.to != nil || string(e.data) != `{"station":"furnace"}` {
+		t.Fatalf("effect = %+v", e)
+	}
+	if ts := lastTaskState(t, r.d, "s2"); !ts.Tasks[1].Steps[0] || ts.Active != "" {
+		t.Fatalf("task state = %+v", ts)
+	}
+}
+
+func TestSaboteurFakeTaskDoesNothingPublic(t *testing.T) {
+	r := startedRoom(t)
+	placeAt(r, 0, "furnace")
+	doTask(r, ann, "furnace", 30)
+	if ts := lastTaskState(t, r.d, "s1"); !ts.Tasks[1].Steps[0] {
+		t.Fatal("saboteur's private list should advance")
+	}
+	if r.d.last(protocol.OpTaskEffect) != nil {
+		t.Fatal("saboteur fake task played an effect")
+	}
+	if lastVoyage(t, r.d) != 0 {
+		t.Fatal("saboteur moved the voyage bar")
+	}
+}
+
+func TestTaskTooFastOrTooFarIsRejected(t *testing.T) {
+	r := startedRoom(t)
+	placeAt(r, 1, "furnace")
+	doTask(r, bob, "furnace", 5)
+	if ts := lastTaskState(t, r.d, "s2"); ts.Tasks[1].Steps[0] {
+		t.Fatal("too-fast completion accepted")
+	}
+	// Bob is far from the crow's nest: start is ignored, so complete fails.
+	doTask(r, bob, "crows-nest", 40)
+	if ts := lastTaskState(t, r.d, "s2"); ts.Tasks[0].Steps[0] {
+		t.Fatal("too-far completion accepted")
+	}
+	if lastVoyage(t, r.d) != 0 {
+		t.Fatal("voyage moved")
+	}
+}
+
+func TestCarryingShellSlowsMovement(t *testing.T) {
+	r := startedRoom(t)
+	placeAt(r, 1, "ammo-store")
+	doTask(r, bob, "ammo-store", 20)
+	if ts := lastTaskState(t, r.d, "s2"); !ts.Carrying {
+		t.Fatalf("not carrying: %+v", ts)
+	}
+	st := movement.ShipLayout.FindStation("ammo-store")
+	r.loop(fakeData{bob, protocol.OpInputMove, []byte("[1,-100,0,0]")})
+	s := r.state.(*roomState)
+	moved := st.Pos[0] - s.sim.Players[1].State.X
+	want := movement.SnapMm(225 * rules.CarrySpeedScale / 1000)
+	if math.Abs(moved-want) > 0.002 {
+		t.Fatalf("moved %.3f, want ~%.3f", moved, want)
+	}
+}
+
+func TestAllSailorTasksWinAndReturnToLobby(t *testing.T) {
+	r := startedRoom(t)
+	steps := []struct {
+		station string
+		wait    int
+	}{{"crows-nest", 40}, {"furnace", 30}, {"crate-a", 20}, {"crate-b", 20}, {"crate-c", 20}, {"ammo-store", 20}, {"bow-turret", 20}}
+	for _, st := range steps {
+		placeAt(r, 1, st.station)
+		doTask(r, bob, st.station, st.wait)
+	}
+	g := r.d.last(protocol.OpGameOver)
+	if g == nil || g.to != nil {
+		t.Fatal("GAME_OVER not broadcast")
+	}
+	var over protocol.GameOver
+	_ = json.Unmarshal(g.data, &over)
+	if over.Winner != "sailors" || over.Reason != "voyage" || len(over.Roles) != 2 || over.Roles[0].Role != "saboteur" {
+		t.Fatalf("game over = %+v", over)
+	}
+	if ls := r.lobby(); ls.Phase != "lobby" || len(ls.Players) != 2 {
+		t.Fatalf("lobby after game = %+v", ls)
+	}
+	// The host can start the next match right away.
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	if r.lobby().Phase != "started" {
+		t.Fatal("could not start a second match")
 	}
 }

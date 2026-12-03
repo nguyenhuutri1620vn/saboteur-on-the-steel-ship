@@ -3,10 +3,14 @@ import {
   encodeInputMove,
   encodeLook,
   parseGameError,
+  parseGameOver,
   parseGameRole,
   parseGameStarted,
   parseLobbyState,
   parseSnapshot,
+  parseTaskEffect,
+  parseTaskState,
+  parseVoyage,
 } from "./protocol";
 
 const enc = (v: unknown) => new TextEncoder().encode(typeof v === "string" ? v : JSON.stringify(v));
@@ -88,5 +92,32 @@ describe("snapshot and input", () => {
   it("parses GAME_STARTED", () => {
     expect(parseGameStarted(enc({ players: [{ id: "u1", name: "Ann" }] }))).toEqual({ players: [{ id: "u1", name: "Ann" }] });
     expect(parseGameStarted(enc({}))).toBeNull();
+  });
+});
+
+describe("M5 payloads", () => {
+  it("parses TASK_STATE and rejects bad shapes", () => {
+    const ts = { tasks: [{ id: "T08", steps: [true, false, false] }], active: "crate-b", carrying: false };
+    expect(parseTaskState(enc(ts))).toEqual(ts);
+    expect(parseTaskState(enc({ ...ts, carrying: "no" }))).toBeNull();
+    expect(parseTaskState(enc({ ...ts, tasks: [{ id: "T08", steps: [1] }] }))).toBeNull();
+  });
+
+  it("parses STATE_VOYAGE within 0..100", () => {
+    expect(parseVoyage(enc({ percent: 50 }))).toBe(50);
+    expect(parseVoyage(enc({ percent: 101 }))).toBeNull();
+    expect(parseVoyage(enc({ percent: 1.5 }))).toBeNull();
+  });
+
+  it("parses TASK_EFFECT", () => {
+    expect(parseTaskEffect(enc({ station: "furnace" }))).toBe("furnace");
+    expect(parseTaskEffect(enc({}))).toBeNull();
+  });
+
+  it("parses GAME_OVER", () => {
+    const over = { winner: "saboteurs", reason: "x", roles: [{ id: "u1", name: "Ann", role: "saboteur" }] };
+    expect(parseGameOver(enc(over))).toEqual(over);
+    expect(parseGameOver(enc({ ...over, winner: "nobody" }))).toBeNull();
+    expect(parseGameOver(enc({ ...over, roles: [{ id: "u1", name: "Ann", role: "pirate" }] }))).toBeNull();
   });
 });

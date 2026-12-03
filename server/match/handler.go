@@ -40,8 +40,13 @@ type roomState struct {
 	emptyTicks   int
 	sim          rules.Sim // valid once lobby.Phase == PhaseStarted
 	roles        map[string]rules.Role
+	tasks        map[string]rules.PlayerTasks
+	voyage       int
 	devMode      bool
 }
+
+// StationTolerance is extra distance allowed over the layout's station radius (latency).
+const StationTolerance = 0.5
 
 func (s *roomState) started() bool { return s.lobby.Phase == rules.PhaseStarted }
 
@@ -151,6 +156,8 @@ func (h *handler) MatchJoin(_ context.Context, logger runtime.Logger, _ *sql.DB,
 			s.sim = rules.ResetInputSeq(s.sim, p.GetUserId())
 			sendGameStarted(logger, dispatcher, s, []runtime.Presence{p})
 			sendRole(logger, dispatcher, s, p)
+			sendTaskState(logger, dispatcher, s, p)
+			sendJSON(logger, dispatcher, protocol.OpStateVoyage, protocol.Voyage{Percent: s.voyage}, []runtime.Presence{p})
 		}
 	}
 	broadcastLobby(logger, dispatcher, s)
@@ -168,11 +175,15 @@ func (h *handler) MatchLeave(_ context.Context, logger runtime.Logger, _ *sql.DB
 		s.lobby, removed = rules.Leave(s.lobby, p.GetUserId(), sid)
 		if removed && s.started() {
 			s.sim = rules.RemovePlayer(s.sim, p.GetUserId())
+			delete(s.tasks, p.GetUserId())
 		}
 		changed = changed || removed
 	}
 	if changed {
 		broadcastLobby(logger, dispatcher, s)
+		if s.started() {
+			updateVoyageAndCheckWin(logger, dispatcher, s)
+		}
 	}
 	return s
 }
@@ -222,12 +233,17 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 		_ = dispatcher.MatchLabelUpdate(label(s.lobby))
 		logger.Info("room %s started with %d players", s.lobby.Code, len(s.lobby.Players))
 		broadcastLobby(logger, dispatcher, s)
+		s.tasks = map[string]rules.PlayerTasks{}
+		s.voyage = 0
 		sendGameStarted(logger, dispatcher, s, nil)
 		for _, p := range s.lobby.Players {
+			s.tasks[p.UserID] = rules.NewPlayerTasks()
 			if presence := s.presences[p.SessionID]; presence != nil {
 				sendRole(logger, dispatcher, s, presence)
+				sendTaskState(logger, dispatcher, s, presence)
 			}
 		}
+		broadcastJSON(logger, dispatcher, protocol.OpStateVoyage, protocol.Voyage{Percent: 0})
 	case protocol.OpInputMove:
 		if !s.started() {
 			return
@@ -237,12 +253,20 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 			logger.Debug("bad INPUT_MOVE from %s", sender.GetUserId())
 			return
 		}
-		next, err := rules.ApplyInput(s.sim, sender.GetUserId(), in.Seq, in.IX, in.IZ, in.Look, movement.ShipLayout)
+		scale := 1.0
+		if s.tasks[sender.GetUserId()].Carrying() {
+			scale = rules.CarrySpeedScale
+		}
+		next, err := rules.ApplyInput(s.sim, sender.GetUserId(), in.Seq, in.IX, in.IZ, in.Look, scale, movement.ShipLayout)
 		if err != nil {
 			logger.Debug("input from %s dropped: %v", sender.GetUserId(), err)
 			return
 		}
 		s.sim = next
+	case protocol.OpTaskStart, protocol.OpTaskCancel, protocol.OpTaskComplete:
+		if s.started() {
+			h.handleTask(logger, dispatcher, s, sender, m)
+		}
 	default:
 		logger.Debug("dropping unknown opcode %d from %s", m.GetOpCode(), sender.GetUserId())
 	}
@@ -261,6 +285,125 @@ func sendError(logger runtime.Logger, dispatcher runtime.MatchDispatcher, to run
 	b, _ := json.Marshal(ge)
 	if err := dispatcher.BroadcastMessage(protocol.OpGameError, b, []runtime.Presence{to}, nil, true); err != nil {
 		logger.Error("send GAME_ERROR: %v", err)
+	}
+}
+
+func (h *handler) handleTask(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState, sender runtime.Presence, m runtime.MatchData) {
+	userID := sender.GetUserId()
+	pt, ok := s.tasks[userID]
+	if !ok {
+		return
+	}
+	if m.GetOpCode() == protocol.OpTaskCancel {
+		s.tasks[userID] = rules.CancelTask(pt)
+		return
+	}
+	var req protocol.StationRequest
+	if err := json.Unmarshal(m.GetData(), &req); err != nil || !nearStation(s, userID, req.Station) {
+		logger.Debug("task request from %s rejected: bad payload or too far from %q", userID, req.Station)
+		return
+	}
+	if m.GetOpCode() == protocol.OpTaskStart {
+		next, err := rules.StartTask(pt, req.Station, s.sim.Tick)
+		if err != nil {
+			logger.Debug("TASK_START from %s: %v", userID, err)
+			return
+		}
+		s.tasks[userID] = next
+		return
+	}
+	next, res, err := rules.CompleteTask(pt, req.Station, s.sim.Tick)
+	if err != nil {
+		logger.Debug("TASK_COMPLETE from %s: %v", userID, err)
+		// Resync the client so its list never drifts from ours.
+		sendTaskState(logger, dispatcher, s, sender)
+		return
+	}
+	s.tasks[userID] = next
+	sendTaskState(logger, dispatcher, s, sender)
+	// Saboteurs' fake tasks (R8): private progress only, no voyage, no visual effect.
+	if s.roles[userID] != rules.RoleSailor {
+		return
+	}
+	if res.Effect != "" {
+		broadcastJSON(logger, dispatcher, protocol.OpTaskEffect, protocol.TaskEffect{Station: res.Effect})
+	}
+	if res.TaskDone {
+		updateVoyageAndCheckWin(logger, dispatcher, s)
+	}
+}
+
+// nearStation checks the server-side position against the station (never trust the client).
+func nearStation(s *roomState, userID, stationID string) bool {
+	st := movement.ShipLayout.FindStation(stationID)
+	if st == nil {
+		return false
+	}
+	for _, p := range s.sim.Players {
+		if p.UserID == userID {
+			if p.State.Level != st.Level {
+				return false
+			}
+			d := math.Hypot(p.State.X-st.Pos[0], p.State.Z-st.Pos[1])
+			return d <= movement.ShipLayout.StationRadius+StationTolerance
+		}
+	}
+	return false
+}
+
+func updateVoyageAndCheckWin(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState) {
+	percent := rules.VoyagePercent(s.tasks, s.roles)
+	if percent != s.voyage {
+		s.voyage = percent
+		broadcastJSON(logger, dispatcher, protocol.OpStateVoyage, protocol.Voyage{Percent: percent})
+	}
+	if over, ok := rules.CheckWin(rules.WinState{VoyagePercent: percent}); ok {
+		endGame(logger, dispatcher, s, over)
+	}
+}
+
+// endGame announces the winner and every role, then reopens the lobby for the next match.
+func endGame(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState, over rules.GameOver) {
+	reveal := make([]protocol.RoleReveal, 0, len(s.lobby.Players))
+	for _, p := range s.lobby.Players {
+		reveal = append(reveal, protocol.RoleReveal{ID: p.UserID, Name: p.Name, Role: string(s.roles[p.UserID])})
+	}
+	logger.Info("room %s over: %s win (%s)", s.lobby.Code, over.Winner, over.Reason)
+	broadcastJSON(logger, dispatcher, protocol.OpGameOver, protocol.GameOver{Winner: over.Winner, Reason: over.Reason, Roles: reveal})
+	s.lobby = rules.ReturnToLobby(s.lobby)
+	s.sim = rules.Sim{}
+	s.roles = nil
+	s.tasks = nil
+	s.voyage = 0
+	_ = dispatcher.MatchLabelUpdate(label(s.lobby))
+	broadcastLobby(logger, dispatcher, s)
+}
+
+func sendTaskState(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState, to runtime.Presence) {
+	pt, ok := s.tasks[to.GetUserId()]
+	if !ok {
+		return
+	}
+	entries := make([]protocol.TaskStateEntry, len(rules.MVPTasks))
+	for i, def := range rules.MVPTasks {
+		entries[i] = protocol.TaskStateEntry{ID: def.ID, Steps: append([]bool(nil), pt.Done[i]...)}
+	}
+	sendJSON(logger, dispatcher, protocol.OpTaskState,
+		protocol.TaskState{Tasks: entries, Active: pt.Active, Carrying: pt.Carrying()}, []runtime.Presence{to})
+}
+
+func broadcastJSON(logger runtime.Logger, dispatcher runtime.MatchDispatcher, op int64, v interface{}) {
+	sendJSON(logger, dispatcher, op, v, nil)
+}
+
+func sendJSON(logger runtime.Logger, dispatcher runtime.MatchDispatcher, op int64, v interface{}, to []runtime.Presence) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		logger.Error("marshal op %d: %v", op, err)
+		return
+	}
+	if err := dispatcher.BroadcastMessage(op, b, to, nil, true); err != nil {
+		logger.Error("send op %d: %v", op, err)
 	}
 }
 

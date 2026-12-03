@@ -24,6 +24,13 @@ func TestClientParity(t *testing.T) {
 	}
 	want := map[string]int64{
 		"INPUT_MOVE":     OpInputMove,
+		"TASK_START":     OpTaskStart,
+		"TASK_CANCEL":    OpTaskCancel,
+		"TASK_COMPLETE":  OpTaskComplete,
+		"STATE_VOYAGE":   OpStateVoyage,
+		"TASK_STATE":     OpTaskState,
+		"TASK_EFFECT":    OpTaskEffect,
+		"GAME_OVER":      OpGameOver,
 		"STATE_SNAPSHOT": OpStateSnapshot,
 		"STATE_LOBBY":    OpStateLobby,
 		"GAME_START":     OpGameStart,

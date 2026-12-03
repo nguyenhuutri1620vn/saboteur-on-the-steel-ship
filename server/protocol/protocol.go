@@ -10,11 +10,18 @@ import (
 // Match opcodes. Server→client unless noted.
 const (
 	OpInputMove     int64 = 1   // client→server: [seq, ix, iz, look_crad], ix/iz in -100..100
+	OpTaskStart     int64 = 10  // client→server: {"station"} opens a task mini-game
+	OpTaskCancel    int64 = 11  // client→server: {} closes it without progress
+	OpTaskComplete  int64 = 12  // client→server: {"station"} finishes the open step
 	OpStateLobby    int64 = 100 // full lobby snapshot, to everyone
 	OpStateSnapshot int64 = 101 // per recipient: [tick, ackSeq, n, (slot, x_mm, z_mm, level, heading_crad)*n]
+	OpStateVoyage   int64 = 102 // to everyone: {"percent"}
+	OpTaskState     int64 = 110 // private: this player's task list
+	OpTaskEffect    int64 = 111 // to everyone: {"station"} a visual task was completed by a sailor
 	OpGameStart     int64 = 200 // client→server: host asks to start; optional {"saboteur": userId} in dev mode
 	OpGameStarted   int64 = 201 // the room left the lobby phase; {"players": [...]} in slot order
 	OpGameRole      int64 = 202 // private: this player's own role (+ saboteur teammates)
+	OpGameOver      int64 = 203 // to everyone: winner, reason and every role
 	OpGameError     int64 = 299 // a request was rejected; sent to the requester only
 )
 
@@ -101,6 +108,48 @@ type GameStartRequest struct {
 type GameRole struct {
 	Role      string   `json:"role"`
 	Teammates []string `json:"teammates"`
+}
+
+// StationRequest is the TASK_START / TASK_COMPLETE payload.
+type StationRequest struct {
+	Station string `json:"station"`
+}
+
+// TaskStateEntry is one task in TASK_STATE.
+type TaskStateEntry struct {
+	ID    string `json:"id"`
+	Steps []bool `json:"steps"`
+}
+
+// TaskState is the private TASK_STATE payload. Identical shape for both roles (R8).
+type TaskState struct {
+	Tasks    []TaskStateEntry `json:"tasks"`
+	Active   string           `json:"active"`
+	Carrying bool             `json:"carrying"`
+}
+
+// Voyage is the STATE_VOYAGE payload.
+type Voyage struct {
+	Percent int `json:"percent"`
+}
+
+// TaskEffect is the TASK_EFFECT payload.
+type TaskEffect struct {
+	Station string `json:"station"`
+}
+
+// RoleReveal is one entry of GAME_OVER.roles.
+type RoleReveal struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+// GameOver is the GAME_OVER payload.
+type GameOver struct {
+	Winner string       `json:"winner"`
+	Reason string       `json:"reason"`
+	Roles  []RoleReveal `json:"roles"`
 }
 
 // GameError is the GAME_ERROR payload.

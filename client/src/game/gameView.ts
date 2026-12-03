@@ -8,10 +8,12 @@ import { cameraRelativeMove, keyboardStick, strongerStick } from "../input/stick
 import { SHIP_LAYOUT, findLevel, spaceAt, type SpaceId } from "../physics/layout";
 import { createCharacter } from "../render/character";
 import { CameraConfig, applyDrag, backDirection, clampDistance, type OrbitCamera } from "../render/followCamera";
+import { createShipEffects } from "../render/effects";
 import { createNameTag } from "../render/nameTag";
 import { createShipView } from "../render/shipView";
 import { GameConfig } from "../shared/gameConfig";
-import { encodeLook } from "../shared/protocol";
+import { encodeLook, type TaskState } from "../shared/protocol";
+import { createTaskController, type TaskLink } from "../tasks/taskController";
 import { el } from "../ui/dom";
 import type { GameDriver } from "./driver";
 
@@ -27,14 +29,33 @@ const SLOT_COLORS = [0xd9a441, 0xc0504d, 0x6a8caf, 0x9b7bb8, 0x7fae6b, 0xe07a5f,
 export interface GameHandle {
   /** Shows a message over the game (e.g. disconnected), or hides it with null. */
   setBanner(text: string | null): void;
+  /** Server task list (TASK_STATE). */
+  setTaskState(state: TaskState): void;
+  /** Voyage bar, 0..100 (STATE_VOYAGE). */
+  setVoyage(percent: number): void;
+  /** Visual task effect (TASK_EFFECT). */
+  playEffect(station: string): void;
+  /** Same as tapping Leave: dispose and call onExit. */
+  exit(): void;
   dispose(): void;
+}
+
+/** Sandbox: no server, so finished visual tasks play their effect locally. */
+function sandboxLink(play: (station: string) => void): TaskLink {
+  return {
+    start() {},
+    cancel() {},
+    complete(station) {
+      if (station === "furnace" || station === "bow-turret") play(station);
+    },
+  };
 }
 
 /**
  * The in-match screen: renderer, ship, characters, third-person camera, touch and
  * keyboard input, HUD. Positions come from the driver (local sandbox or network).
  */
-export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => void): GameHandle {
+export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => void, link?: TaskLink): GameHandle {
   const layout = SHIP_LAYOUT;
   const canvas = el("canvas", { className: "game-canvas" });
   const left = el("div", { className: "touch-zone left" });
@@ -44,15 +65,22 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   const netLabel = el("div", { className: "hud-fps" });
   const banner = el("div", { className: "hud-banner", hidden: true });
   const exit = el("button", { type: "button", className: "hud-exit", textContent: "Leave" });
-  const hud = el(
-    "div",
-    { className: "hud" },
-    el("div", { className: "hud-top-left" }, spaceLabel, fpsLabel, netLabel),
+  const voyageFill = el("div", { className: "voyage-fill" });
+  const voyageText = el("span", { className: "voyage-text", textContent: "Voyage 0%" });
+  const voyage = el("div", { className: "hud-voyage" }, el("div", { className: "voyage-track" }, voyageFill), voyageText);
+  const panelRoot = el("div", { className: "minigame-root" });
+  const hud = el("div", { className: "hud" });
+  const container = el("div", { className: "game" }, canvas, left, right, hud, panelRoot);
+  root.append(container);
+  const effects = createShipEffects(layout);
+  const tasks = createTaskController(panelRoot, link ?? sandboxLink((s) => effects.play(s)), layout);
+  hud.append(
+    el("div", { className: "hud-top-left" }, spaceLabel, tasks.list, fpsLabel, netLabel),
+    voyage,
     exit,
     banner,
+    tasks.action,
   );
-  const container = el("div", { className: "game" }, canvas, left, right, hud);
-  root.append(container);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -65,7 +93,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   scene.add(sun, new THREE.HemisphereLight(0xcfe6f0, 0x3a2e24, 1.2));
 
   const ship = createShipView(layout);
-  scene.add(ship.group);
+  scene.add(ship.group, effects.group);
   const me = createCharacter(0x3a8c8c);
   scene.add(me.object);
 
@@ -98,7 +126,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   const loop = new FixedLoop(1 / GameConfig.tickHz, () => {
     const stick = strongerStick(joystick.stick, keyboardStick(keyboard.pressed));
     const move = cameraRelativeMove(stick, cam.yaw);
-    driver.tick(quantizeAxis(move.x), quantizeAxis(move.z), encodeLook(cam.yaw));
+    driver.tick(quantizeAxis(move.x), quantizeAxis(move.z), encodeLook(cam.yaw), tasks.speedScale());
   });
 
   const raycaster = new THREE.Raycaster();
@@ -121,7 +149,8 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   let fpsSince = lastMs;
   let lastSpace = "";
   renderer.setAnimationLoop((nowMs: number) => {
-    const alpha = loop.advance((nowMs - lastMs) / 1000);
+    const dt = (nowMs - lastMs) / 1000;
+    const alpha = loop.advance(dt);
     lastMs = nowMs;
     const { dx, dy } = drag.take();
     cam = applyDrag(cam, dx, dy);
@@ -130,6 +159,11 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     const y = floorY(view.level);
     me.object.position.set(view.x, y, view.z);
     me.object.rotation.y = -view.heading;
+    tasks.update(view, nowMs);
+    // Dev builds only: expose the position for end-to-end tests.
+    if (import.meta.env.DEV) container.dataset.pos = `${view.x.toFixed(2)},${view.z.toFixed(2)},${view.level}`;
+    effects.setMarkers(tasks.doableStations());
+    effects.update(Math.min(dt, 0.1), nowMs);
 
     // Other players. Only the same level is drawn (the deck plate hides the other anyway).
     const seen = new Set<number>();
@@ -178,20 +212,31 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     joystick.dispose();
     drag.dispose();
     for (const slot of [...remotes.keys()]) removeRemote(slot);
+    tasks.dispose();
+    effects.dispose();
     ship.dispose();
     me.dispose();
     renderer.dispose();
     container.remove();
   };
-  exit.addEventListener("click", () => {
+  const leave = () => {
+    if (disposed) return;
     dispose();
     onExit();
-  });
+  };
+  exit.addEventListener("click", leave);
   return {
     setBanner(text) {
       banner.hidden = text === null;
       banner.textContent = text ?? "";
     },
+    setTaskState: (s) => tasks.setState(s),
+    setVoyage(percent) {
+      voyageFill.style.width = `${percent}%`;
+      voyageText.textContent = `Voyage ${percent}%`;
+    },
+    playEffect: (s) => effects.play(s),
+    exit: leave,
     dispose,
   };
 }

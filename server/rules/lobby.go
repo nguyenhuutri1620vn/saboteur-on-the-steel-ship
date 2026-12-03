@@ -146,6 +146,12 @@ func Leave(l Lobby, userID, sessionID string) (Lobby, bool) {
 	return next, true
 }
 
+// ReturnToLobby reopens the room after a match ends so the host can start another.
+func ReturnToLobby(l Lobby) Lobby {
+	l.Phase = PhaseLobby
+	return l
+}
+
 // Start moves the room to the started phase if the host asks and enough players are in.
 func Start(l Lobby, userID string) (Lobby, error) {
 	switch {

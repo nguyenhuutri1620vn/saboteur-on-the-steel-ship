@@ -170,6 +170,44 @@ describe("Room in game", () => {
   });
 });
 
+describe("Room tasks (M5)", () => {
+  it("keeps task state and voyage, sends task requests, resets on game over", async () => {
+    const { conn, socket, push } = fakeConn();
+    const res = await createRoom(conn, "Ann");
+    if (!res.ok) throw new Error("join failed");
+    const room = res.room;
+    const onTaskState = vi.fn();
+    const onVoyage = vi.fn();
+    const onTaskEffect = vi.fn();
+    const onGameOver = vi.fn();
+    room.events = { onTaskState, onVoyage, onTaskEffect, onGameOver };
+    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann" }] });
+    const ts = { tasks: [{ id: "T01", steps: [false] }], active: "", carrying: false };
+    push(OpCode.TASK_STATE, ts);
+    push(OpCode.STATE_VOYAGE, { percent: 25 });
+    push(OpCode.STATE_VOYAGE, { percent: 250 });
+    push(OpCode.TASK_EFFECT, { station: "furnace" });
+    expect(onTaskState).toHaveBeenCalledWith(ts);
+    expect(room.taskState).toEqual(ts);
+    expect(onVoyage).toHaveBeenCalledTimes(1);
+    expect(room.voyage).toBe(25);
+    expect(onTaskEffect).toHaveBeenCalledWith("furnace");
+
+    room.sendTaskStart("furnace");
+    room.sendTaskComplete("furnace");
+    room.sendTaskCancel();
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.TASK_START, '{"station":"furnace"}');
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.TASK_COMPLETE, '{"station":"furnace"}');
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.TASK_CANCEL, "{}");
+
+    const over = { winner: "sailors", reason: "voyage", roles: [{ id: "u1", name: "Ann", role: "sailor" }] };
+    push(OpCode.GAME_OVER, over);
+    expect(onGameOver).toHaveBeenCalledWith(over);
+    expect(room.started).toBe(false);
+    expect(room.taskState).toBeNull();
+  });
+});
+
 describe("roomErrorMessage", () => {
   it("falls back to a generic message", () => {
     expect(roomErrorMessage(new TypeError("Failed to fetch"))).toBe(RoomMessages.generic);

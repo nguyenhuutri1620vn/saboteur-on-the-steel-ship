@@ -5,11 +5,18 @@
  */
 export const OpCode = {
   INPUT_MOVE: 1,
-  STATE_SNAPSHOT: 101,
+  TASK_START: 10,
+  TASK_CANCEL: 11,
+  TASK_COMPLETE: 12,
   STATE_LOBBY: 100,
+  STATE_SNAPSHOT: 101,
+  STATE_VOYAGE: 102,
+  TASK_STATE: 110,
+  TASK_EFFECT: 111,
   GAME_START: 200,
   GAME_STARTED: 201,
   GAME_ROLE: 202,
+  GAME_OVER: 203,
   GAME_ERROR: 299,
 } as const;
 
@@ -168,4 +175,77 @@ export function parseGameError(bytes: Uint8Array): GameError | null {
   const v = parseJson(bytes);
   if (!isRecord(v) || !isString(v.code) || !isString(v.message)) return null;
   return { code: v.code, message: v.message };
+}
+
+/** TASK_START / TASK_COMPLETE payload. */
+export function encodeStation(station: string): string {
+  return JSON.stringify({ station });
+}
+
+/** One task in TASK_STATE: which steps are done. */
+export interface TaskStateEntry {
+  id: string;
+  steps: boolean[];
+}
+
+/** Private TASK_STATE payload (same shape for both roles, R8). */
+export interface TaskState {
+  tasks: TaskStateEntry[];
+  active: string;
+  carrying: boolean;
+}
+
+export function parseTaskState(bytes: Uint8Array): TaskState | null {
+  const v = parseJson(bytes);
+  if (!isRecord(v) || !Array.isArray(v.tasks) || !isString(v.active) || typeof v.carrying !== "boolean") return null;
+  const tasks: TaskStateEntry[] = [];
+  for (const t of v.tasks) {
+    if (!isRecord(t) || !isString(t.id) || !Array.isArray(t.steps) || !t.steps.every((b) => typeof b === "boolean")) {
+      return null;
+    }
+    tasks.push({ id: t.id, steps: t.steps as boolean[] });
+  }
+  return { tasks, active: v.active, carrying: v.carrying };
+}
+
+/** STATE_VOYAGE: percent 0..100, or null if malformed. */
+export function parseVoyage(bytes: Uint8Array): number | null {
+  const v = parseJson(bytes);
+  if (!isRecord(v) || !isInt(v.percent) || v.percent < 0 || v.percent > 100) return null;
+  return v.percent;
+}
+
+/** TASK_EFFECT: the station whose visual effect plays. */
+export function parseTaskEffect(bytes: Uint8Array): string | null {
+  const v = parseJson(bytes);
+  return isRecord(v) && isString(v.station) ? v.station : null;
+}
+
+export interface RoleReveal {
+  id: string;
+  name: string;
+  role: Role;
+}
+
+export type Winner = "sailors" | "saboteurs";
+
+/** GAME_OVER payload: roles become public once the match ends. */
+export interface GameOver {
+  winner: Winner;
+  reason: string;
+  roles: RoleReveal[];
+}
+
+export function parseGameOver(bytes: Uint8Array): GameOver | null {
+  const v = parseJson(bytes);
+  if (!isRecord(v) || (v.winner !== "sailors" && v.winner !== "saboteurs") || !isString(v.reason)) return null;
+  if (!Array.isArray(v.roles)) return null;
+  const roles: RoleReveal[] = [];
+  for (const r of v.roles) {
+    if (!isRecord(r) || !isString(r.id) || !isString(r.name) || (r.role !== "sailor" && r.role !== "saboteur")) {
+      return null;
+    }
+    roles.push({ id: r.id, name: r.name, role: r.role });
+  }
+  return { winner: v.winner, reason: v.reason, roles };
 }

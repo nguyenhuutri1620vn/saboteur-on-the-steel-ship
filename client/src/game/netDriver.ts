@@ -36,9 +36,9 @@ export function createNetDriver(room: Room): GameDriver {
   room.events = { ...room.events, onSnapshot };
 
   return {
-    tick(ix, iz, lookCrad) {
+    tick(ix, iz, lookCrad, speedScale) {
       prev = predictor.state;
-      const packet = predictor.apply(ix, iz);
+      const packet = predictor.apply(ix, iz, speedScale);
       room.sendInput(packet.seq, packet.ix, packet.iz, lookCrad);
     },
     me: (alpha) => blend(prev, predictor.state, alpha),

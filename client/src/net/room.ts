@@ -5,13 +5,20 @@ import {
   OpCode,
   Rpc,
   encodeInputMove,
+  encodeStation,
   parseGameError,
+  parseGameOver,
   parseGameRole,
   parseGameStarted,
   parseLobbyState,
   parseSnapshot,
+  parseTaskEffect,
+  parseTaskState,
+  parseVoyage,
   type GameError,
+  type GameOver,
   type GameRole,
+  type TaskState,
   type LobbyPlayer,
   type LobbyState,
   type Snapshot,
@@ -25,6 +32,10 @@ export interface RoomEvents {
   onDisconnect?(): void;
   onSnapshot?(snapshot: Snapshot): void;
   onRole?(role: GameRole): void;
+  onTaskState?(state: TaskState): void;
+  onVoyage?(percent: number): void;
+  onTaskEffect?(station: string): void;
+  onGameOver?(over: GameOver): void;
 }
 
 export type RoomResult = { ok: true; room: Room } | { ok: false; message: string };
@@ -48,6 +59,9 @@ export class Room {
   slots: LobbyPlayer[] = [];
   /** My secret role, from GAME_ROLE (null until it arrives). */
   role: GameRole | null = null;
+  /** Latest private task list and voyage percent (kept so a late-mounted game view can catch up). */
+  taskState: TaskState | null = null;
+  voyage = 0;
   private left = false;
 
   constructor(
@@ -76,6 +90,8 @@ export class Room {
         if (!gs) return console.warn("bad GAME_STARTED payload");
         this.slots = gs.players;
         this.started = true;
+        this.taskState = null;
+        this.voyage = 0;
         this.events.onGameStarted?.();
         return;
       }
@@ -84,6 +100,34 @@ export class Room {
         if (!role) return console.warn("bad GAME_ROLE payload");
         this.role = role;
         this.events.onRole?.(role);
+        return;
+      }
+      case OpCode.TASK_STATE: {
+        const ts = parseTaskState(d.data);
+        if (!ts) return console.warn("bad TASK_STATE payload");
+        this.taskState = ts;
+        this.events.onTaskState?.(ts);
+        return;
+      }
+      case OpCode.STATE_VOYAGE: {
+        const percent = parseVoyage(d.data);
+        if (percent === null) return console.warn("bad STATE_VOYAGE payload");
+        this.voyage = percent;
+        this.events.onVoyage?.(percent);
+        return;
+      }
+      case OpCode.TASK_EFFECT: {
+        const station = parseTaskEffect(d.data);
+        if (station) this.events.onTaskEffect?.(station);
+        return;
+      }
+      case OpCode.GAME_OVER: {
+        const over = parseGameOver(d.data);
+        if (!over) return console.warn("bad GAME_OVER payload");
+        this.started = false;
+        this.role = null;
+        this.taskState = null;
+        this.events.onGameOver?.(over);
         return;
       }
       case OpCode.STATE_SNAPSHOT: {
@@ -105,6 +149,24 @@ export class Room {
     this.conn.socket
       .sendMatchState(this.matchId, OpCode.INPUT_MOVE, encodeInputMove(seq, ix, iz, lookCrad))
       .catch(() => {});
+  }
+
+  /** Task requests (the server validates distance, role-independent list and timing). */
+  sendTaskStart(station: string): void {
+    this.send(OpCode.TASK_START, encodeStation(station));
+  }
+
+  sendTaskCancel(): void {
+    this.send(OpCode.TASK_CANCEL, "{}");
+  }
+
+  sendTaskComplete(station: string): void {
+    this.send(OpCode.TASK_COMPLETE, encodeStation(station));
+  }
+
+  private send(op: number, body: string): void {
+    if (this.left) return;
+    this.conn.socket.sendMatchState(this.matchId, op, body).catch(() => {});
   }
 
   /** My slot index, or -1 if not in the started game. */

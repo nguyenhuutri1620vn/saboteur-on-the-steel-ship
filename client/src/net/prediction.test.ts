@@ -17,7 +17,7 @@ describe("quantizeAxis", () => {
 describe("Predictor", () => {
   it("applies input immediately with increasing sequence numbers", () => {
     const p = new Predictor(start, SHIP_LAYOUT);
-    expect(p.apply(100, 0)).toEqual({ seq: 1, ix: 100, iz: 0 });
+    expect(p.apply(100, 0)).toEqual({ seq: 1, ix: 100, iz: 0, scale: 1 });
     expect(p.apply(100, 0).seq).toBe(2);
     expect(p.state).toEqual(step(step(start, 100, 0), 100, 0));
   });
@@ -44,6 +44,16 @@ describe("Predictor", () => {
     p.reconcile(1, server);
     expect(p.state.x).toBe(step({ ...server, heading: 0 }, 100, 0).x);
     expect(p.corrections).toBe(1);
+  });
+
+  it("replays each input with its own speed scale (carrying a shell)", () => {
+    const p = new Predictor(start, SHIP_LAYOUT);
+    p.apply(100, 0, 0.6);
+    p.apply(100, 0, 1);
+    const slow = stepMovement(start, { x: 1, z: 0 }, 0.05, SHIP_LAYOUT, 0.6);
+    expect(p.state).toEqual(step(slow, 100, 0));
+    p.reconcile(0, start);
+    expect(p.corrections).toBe(0);
   });
 
   it("ignores acks for inputs already dropped", () => {

@@ -9,9 +9,9 @@ export function createLocalDriver(spawnIndex: number): GameDriver {
   let prev: MoveState = { x: spawn[0], z: spawn[1], level: "deck", heading: 0 };
   let curr = prev;
   return {
-    tick(ix, iz) {
+    tick(ix, iz, _look, speedScale) {
       prev = curr;
-      curr = stepMovement(curr, { x: ix / 100, z: iz / 100 }, 1 / GameConfig.tickHz, SHIP_LAYOUT);
+      curr = stepMovement(curr, { x: ix / 100, z: iz / 100 }, 1 / GameConfig.tickHz, SHIP_LAYOUT, speedScale);
     },
     me: (alpha) => blend(prev, curr, alpha),
     others: () => [],

@@ -77,7 +77,8 @@ func AdvanceTick(s Sim) Sim {
 }
 
 // ApplyInput validates one INPUT_MOVE and moves the player by one tick.
-func ApplyInput(s Sim, userID string, seq int64, ix, iz, look int, layout *movement.Layout) (Sim, error) {
+// speedScale slows the player down (e.g. CarrySpeedScale while holding a shell).
+func ApplyInput(s Sim, userID string, seq int64, ix, iz, look int, speedScale float64, layout *movement.Layout) (Sim, error) {
 	i := s.index(userID)
 	switch {
 	case i < 0:
@@ -95,7 +96,7 @@ func ApplyInput(s Sim, userID string, seq int64, ix, iz, look int, layout *movem
 	p.Tokens--
 	p.LastSeq = seq
 	p.Look = float64(look) / 100
-	p.State = movement.Step(p.State, movement.InputFromQuantized(ix, iz), movement.Dt, layout)
+	p.State = movement.StepScaled(p.State, movement.InputFromQuantized(ix, iz), movement.Dt, layout, speedScale)
 	return Sim{Tick: s.Tick, Players: players}, nil
 }
 

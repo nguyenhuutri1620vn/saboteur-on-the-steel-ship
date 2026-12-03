@@ -6,6 +6,8 @@ export interface InputPacket {
   seq: number;
   ix: number;
   iz: number;
+  /** Speed multiplier (carrying a shell); local only, the server derives it itself. */
+  scale: number;
 }
 
 /** Wire quantization for one stick axis: -1..1 → -100..100. */
@@ -38,8 +40,8 @@ export class Predictor {
   }
 
   /** Applies a local input now and returns the packet to send. */
-  apply(ix: number, iz: number): InputPacket {
-    const packet = { seq: ++this.seq, ix, iz };
+  apply(ix: number, iz: number, scale = 1): InputPacket {
+    const packet = { seq: ++this.seq, ix, iz, scale };
     this.history.push(packet);
     if (this.history.length > MAX_HISTORY) this.history.shift();
     this.state = this.step(this.state, packet);
@@ -60,6 +62,6 @@ export class Predictor {
   }
 
   private step(s: MoveState, p: InputPacket): MoveState {
-    return stepMovement(s, { x: p.ix / 100, z: p.iz / 100 }, DT, this.layout);
+    return stepMovement(s, { x: p.ix / 100, z: p.iz / 100 }, DT, this.layout, p.scale);
   }
 }

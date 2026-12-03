@@ -14,9 +14,11 @@ import { createNetDriver } from "./game/netDriver";
 import { mountEnterScreen } from "./ui/enterScreen";
 import { mountLobbyMenu } from "./ui/lobbyMenu";
 import { loadName, saveName } from "./ui/nameStore";
+import { showGameOver } from "./ui/gameOver";
 import { showRoleReveal } from "./ui/roleReveal";
 import { mountRoomScreen } from "./ui/roomScreen";
 import type { GameRole } from "./shared/protocol";
+import type { TaskLink } from "./tasks/taskController";
 
 function safeLocalStorage(): Storage | null {
   try {
@@ -41,15 +43,20 @@ let menuScene = tryCreate(() => createScene(canvas));
 const webglOk = menuScene !== null;
 
 /** Swaps the title-screen scene for the game; returns to the menu scene on exit. */
-function enterGame(root: HTMLElement, driver: GameDriver, onExit: () => void): GameHandle {
+function enterGame(root: HTMLElement, driver: GameDriver, onExit: () => void, link?: TaskLink): GameHandle {
   menuScene?.dispose();
   menuScene = null;
   canvas.hidden = true;
-  return startGame(root, driver, () => {
-    canvas.hidden = false;
-    menuScene = tryCreate(() => createScene(canvas));
-    onExit();
-  });
+  return startGame(
+    root,
+    driver,
+    () => {
+      canvas.hidden = false;
+      menuScene = tryCreate(() => createScene(canvas));
+      onExit();
+    },
+    link,
+  );
 }
 
 const cfg = loadNetConfig(import.meta.env, window.location.hostname);
@@ -98,10 +105,25 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
     started: () => {
       unmount();
       let hideReveal = () => {};
-      const game = enterGame(root, createNetDriver(room), () => {
-        hideReveal();
-        leaveRoom();
-      });
+      let hideResults = () => {};
+      // Game over → the room is back in the lobby phase; "Back to room" shows the room screen.
+      let afterGame: (() => void) | null = null;
+      const link: TaskLink = {
+        start: (s) => room.sendTaskStart(s),
+        cancel: () => room.sendTaskCancel(),
+        complete: (s) => room.sendTaskComplete(s),
+      };
+      const game = enterGame(
+        root,
+        createNetDriver(room),
+        () => {
+          hideReveal();
+          hideResults();
+          if (afterGame) afterGame();
+          else leaveRoom();
+        },
+        link,
+      );
       const reveal = (role: GameRole) => {
         const names = role.teammates.map((id) => room.slots.find((p) => p.id === id)?.name ?? "?");
         hideReveal = showRoleReveal(root, role, names);
@@ -109,9 +131,22 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
       room.events = {
         ...room.events,
         onRole: reveal,
+        onTaskState: (s) => game.setTaskState(s),
+        onVoyage: (p) => game.setVoyage(p),
+        onTaskEffect: (s) => game.playEffect(s),
+        onGameOver: (over) => {
+          hideReveal();
+          afterGame = () => showRoom(root, conn, room);
+          hideResults = showGameOver(root, over, room.myUserId, () => {
+            hideResults();
+            game.exit();
+          });
+        },
         onDisconnect: () => game.setBanner("Disconnected from the game server. Tap Leave, then reload."),
       };
       if (room.role) reveal(room.role);
+      if (room.taskState) game.setTaskState(room.taskState);
+      game.setVoyage(room.voyage);
     },
   }, devForcedSaboteur(room));
 }
