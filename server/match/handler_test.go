@@ -1,0 +1,344 @@
+package match
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/heroiclabs/nakama-common/runtime"
+
+	"steelmutiny/server/protocol"
+)
+
+// --- fakes ---
+
+type fakePresence struct{ user, session string }
+
+func (p fakePresence) GetHidden() bool                   { return false }
+func (p fakePresence) GetPersistence() bool              { return false }
+func (p fakePresence) GetUsername() string               { return p.user }
+func (p fakePresence) GetStatus() string                 { return "" }
+func (p fakePresence) GetReason() runtime.PresenceReason { return 0 }
+func (p fakePresence) GetUserId() string                 { return p.user }
+func (p fakePresence) GetSessionId() string              { return p.session }
+func (p fakePresence) GetNodeId() string                 { return "node" }
+
+type fakeData struct {
+	fakePresence
+	op   int64
+	data []byte
+}
+
+func (d fakeData) GetOpCode() int64      { return d.op }
+func (d fakeData) GetData() []byte       { return d.data }
+func (d fakeData) GetReliable() bool     { return true }
+func (d fakeData) GetReceiveTime() int64 { return 0 }
+
+type sent struct {
+	op   int64
+	data []byte
+	to   []runtime.Presence
+}
+
+type fakeDispatcher struct {
+	sent   []sent
+	kicked []string
+	labels []string
+}
+
+func (d *fakeDispatcher) BroadcastMessage(op int64, data []byte, to []runtime.Presence, _ runtime.Presence, _ bool) error {
+	d.sent = append(d.sent, sent{op, data, to})
+	return nil
+}
+func (d *fakeDispatcher) BroadcastMessageDeferred(op int64, data []byte, to []runtime.Presence, s runtime.Presence, r bool) error {
+	return d.BroadcastMessage(op, data, to, s, r)
+}
+func (d *fakeDispatcher) MatchKick(ps []runtime.Presence) error {
+	for _, p := range ps {
+		d.kicked = append(d.kicked, p.GetSessionId())
+	}
+	return nil
+}
+func (d *fakeDispatcher) MatchLabelUpdate(l string) error { d.labels = append(d.labels, l); return nil }
+
+func (d *fakeDispatcher) last(op int64) *sent {
+	for i := len(d.sent) - 1; i >= 0; i-- {
+		if d.sent[i].op == op {
+			return &d.sent[i]
+		}
+	}
+	return nil
+}
+
+type nopLogger struct{}
+
+func (nopLogger) Debug(string, ...interface{})                       {}
+func (nopLogger) Info(string, ...interface{})                        {}
+func (nopLogger) Warn(string, ...interface{})                        {}
+func (nopLogger) Error(string, ...interface{})                       {}
+func (l nopLogger) WithField(string, interface{}) runtime.Logger     { return l }
+func (l nopLogger) WithFields(map[string]interface{}) runtime.Logger { return l }
+func (nopLogger) Fields() map[string]interface{}                     { return nil }
+
+// --- harness ---
+
+type room struct {
+	t     *testing.T
+	h     *handler
+	reg   *Registry
+	d     *fakeDispatcher
+	state interface{}
+	ctx   context.Context
+}
+
+func newRoom(t *testing.T, minPlayers int) *room {
+	reg := NewRegistry()
+	reg.Put("ABC234", "match-1")
+	m, _ := NewHandler(reg)(context.Background(), nopLogger{}, nil, nil)
+	ctx := context.WithValue(context.Background(), runtime.RUNTIME_CTX_MATCH_ID, "match-1") //nolint:staticcheck // Nakama uses string keys
+	state, rate, lbl := m.MatchInit(ctx, nopLogger{}, nil, nil, map[string]interface{}{ParamCode: "ABC234", ParamMinPlayers: minPlayers})
+	if rate != TickRate {
+		t.Fatalf("tick rate %d", rate)
+	}
+	if lbl != `{"code":"ABC234","open":true}` {
+		t.Fatalf("label %s", lbl)
+	}
+	return &room{t: t, h: m.(*handler), reg: reg, d: &fakeDispatcher{}, state: state, ctx: ctx}
+}
+
+func (r *room) attempt(p fakePresence, name string) (bool, string) {
+	s, ok, reason := r.h.MatchJoinAttempt(r.ctx, nopLogger{}, nil, nil, r.d, 0, r.state, p, map[string]string{"name": name})
+	r.state = s
+	return ok, reason
+}
+
+func (r *room) join(p fakePresence, name string) {
+	r.t.Helper()
+	if ok, reason := r.attempt(p, name); !ok {
+		r.t.Fatalf("attempt rejected: %s", reason)
+	}
+	r.state = r.h.MatchJoin(r.ctx, nopLogger{}, nil, nil, r.d, 0, r.state, []runtime.Presence{p})
+}
+
+func (r *room) leave(p fakePresence) {
+	r.state = r.h.MatchLeave(r.ctx, nopLogger{}, nil, nil, r.d, 0, r.state, []runtime.Presence{p})
+}
+
+func (r *room) loop(msgs ...runtime.MatchData) {
+	r.state = r.h.MatchLoop(r.ctx, nopLogger{}, nil, nil, r.d, 0, r.state, msgs)
+}
+
+func (r *room) lobby() protocol.LobbyState {
+	r.t.Helper()
+	s := r.d.last(protocol.OpStateLobby)
+	if s == nil {
+		r.t.Fatal("no STATE_LOBBY sent")
+	}
+	if s.to != nil {
+		r.t.Fatal("STATE_LOBBY must go to everyone")
+	}
+	var ls protocol.LobbyState
+	if err := json.Unmarshal(s.data, &ls); err != nil {
+		r.t.Fatal(err)
+	}
+	return ls
+}
+
+var (
+	ann = fakePresence{"u1", "s1"}
+	bob = fakePresence{"u2", "s2"}
+)
+
+// --- tests ---
+
+func TestJoinBroadcastsLobbyState(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	ls := r.lobby()
+	if ls.Code != "ABC234" || ls.Phase != "lobby" || ls.HostID != "u1" || ls.MinPlayers != 2 || ls.MaxPlayers != 10 {
+		t.Fatalf("lobby = %+v", ls)
+	}
+	if len(ls.Players) != 2 || ls.Players[1] != (protocol.LobbyPlayer{ID: "u2", Name: "Bob"}) {
+		t.Fatalf("players = %+v", ls.Players)
+	}
+}
+
+func TestJoinAttemptRejectsEmptyName(t *testing.T) {
+	r := newRoom(t, 2)
+	if ok, reason := r.attempt(ann, "   "); ok || reason == "" {
+		t.Fatalf("ok=%v reason=%q", ok, reason)
+	}
+}
+
+func TestOverflowJoinIsKicked(t *testing.T) {
+	r := newRoom(t, 2)
+	var extra []fakePresence
+	for i := 0; i < 11; i++ {
+		p := fakePresence{string(rune('a' + i)), string(rune('A' + i))}
+		if ok, _ := r.attempt(p, "P"); !ok {
+			t.Fatalf("attempt %d rejected (all attempts pass before any join)", i)
+		}
+		extra = append(extra, p)
+	}
+	ps := make([]runtime.Presence, len(extra))
+	for i, p := range extra {
+		ps[i] = p
+	}
+	r.state = r.h.MatchJoin(r.ctx, nopLogger{}, nil, nil, r.d, 0, r.state, ps)
+	if len(r.lobby().Players) != 10 || len(r.d.kicked) != 1 || r.d.kicked[0] != "K" {
+		t.Fatalf("players=%d kicked=%v", len(r.lobby().Players), r.d.kicked)
+	}
+}
+
+func TestRejoinKicksOldSessionAndStaleLeaveIgnored(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	ann2 := fakePresence{"u1", "s1b"}
+	r.join(ann2, "Ann")
+	if len(r.d.kicked) != 1 || r.d.kicked[0] != "s1" {
+		t.Fatalf("kicked = %v", r.d.kicked)
+	}
+	r.leave(ann) // the kicked session's leave event
+	if len(r.lobby().Players) != 1 {
+		t.Fatal("stale leave removed the player")
+	}
+	// Messages from the old session are dropped.
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	if r.d.last(protocol.OpGameError) != nil || r.d.last(protocol.OpGameStarted) != nil {
+		t.Fatal("old session message was handled")
+	}
+}
+
+func TestNonHostStartGetsErrorOnlyToSender(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	r.loop(fakeData{bob, protocol.OpGameStart, nil})
+	e := r.d.last(protocol.OpGameError)
+	if e == nil || len(e.to) != 1 || e.to[0].GetSessionId() != "s2" {
+		t.Fatalf("error = %+v", e)
+	}
+	var ge protocol.GameError
+	_ = json.Unmarshal(e.data, &ge)
+	if ge.Code != protocol.ErrCodeNotHost {
+		t.Fatalf("code = %q", ge.Code)
+	}
+	if r.d.last(protocol.OpGameStarted) != nil {
+		t.Fatal("game started")
+	}
+}
+
+func TestStartNeedsMinPlayers(t *testing.T) {
+	r := newRoom(t, 3)
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	var ge protocol.GameError
+	_ = json.Unmarshal(r.d.last(protocol.OpGameError).data, &ge)
+	if ge.Code != protocol.ErrCodeNotEnoughPlayers {
+		t.Fatalf("code = %q", ge.Code)
+	}
+}
+
+func TestHostStartBroadcastsAndClosesRoom(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	if s := r.d.last(protocol.OpGameStarted); s == nil || s.to != nil {
+		t.Fatalf("GAME_STARTED = %+v", s)
+	}
+	if r.lobby().Phase != "started" {
+		t.Fatal("phase not started")
+	}
+	if len(r.d.labels) != 1 || r.d.labels[0] != `{"code":"ABC234","open":false}` {
+		t.Fatalf("labels = %v", r.d.labels)
+	}
+	if ok, reason := r.attempt(fakePresence{"u3", "s3"}, "Cid"); ok || reason != "Game already started" {
+		t.Fatalf("late join ok=%v reason=%q", ok, reason)
+	}
+}
+
+func TestGarbageMessagesAreDropped(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	before := len(r.d.sent)
+	r.loop(
+		fakeData{ann, 9999, []byte("{{{")},
+		fakeData{fakePresence{"intruder", "sx"}, protocol.OpGameStart, nil},
+	)
+	if len(r.d.sent) != before {
+		t.Fatalf("unexpected messages: %+v", r.d.sent[before:])
+	}
+}
+
+func TestHostLeaveMigratesHost(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	r.leave(ann)
+	if ls := r.lobby(); ls.HostID != "u2" || len(ls.Players) != 1 {
+		t.Fatalf("lobby = %+v", ls)
+	}
+}
+
+func TestEmptyRoomTerminatesAndClearsRegistry(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	r.leave(ann)
+	for i := 0; i < EmptyRoomTimeoutTicks-1; i++ {
+		r.loop()
+		if r.state == nil {
+			t.Fatalf("terminated early at tick %d", i)
+		}
+	}
+	r.loop()
+	if r.state != nil {
+		t.Fatal("room did not terminate")
+	}
+	if _, ok := r.reg.Get("ABC234"); ok {
+		t.Fatal("registry still has the code")
+	}
+}
+
+func TestPlayersResetEmptyTimer(t *testing.T) {
+	r := newRoom(t, 2)
+	for i := 0; i < EmptyRoomTimeoutTicks-1; i++ {
+		r.loop()
+	}
+	r.join(ann, "Ann")
+	r.loop()
+	r.leave(ann)
+	r.loop()
+	if r.state == nil {
+		t.Fatal("timer was not reset by a join")
+	}
+}
+
+func TestTerminateClearsRegistry(t *testing.T) {
+	r := newRoom(t, 2)
+	r.h.MatchTerminate(r.ctx, nopLogger{}, nil, nil, r.d, 0, r.state, 0)
+	if _, ok := r.reg.Get("ABC234"); ok {
+		t.Fatal("registry still has the code")
+	}
+}
+
+func TestRegistry(t *testing.T) {
+	reg := NewRegistry()
+	if !reg.Reserve("AAAAAA") || reg.Reserve("AAAAAA") {
+		t.Fatal("reserve")
+	}
+	if _, ok := reg.Get("AAAAAA"); ok {
+		t.Fatal("reservation must not be found")
+	}
+	reg.Put("AAAAAA", "m1")
+	reg.Remove("AAAAAA", "other")
+	if id, ok := reg.Get("AAAAAA"); !ok || id != "m1" {
+		t.Fatal("remove with wrong id deleted the entry")
+	}
+	reg.Remove("AAAAAA", "m1")
+	if _, ok := reg.Get("AAAAAA"); ok {
+		t.Fatal("not removed")
+	}
+}
