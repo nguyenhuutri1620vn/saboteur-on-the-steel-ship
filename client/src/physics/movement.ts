@@ -22,6 +22,14 @@ export interface MoveInput {
 
 const PUSH_PASSES = 3;
 
+/**
+ * Snaps to whole millimetres. Applied after every step on client and server so tiny
+ * float differences can never accumulate (and snapshots carry exact integers).
+ */
+export function snapMm(v: number): number {
+  return Math.floor(v * 1000 + 0.5) / 1000;
+}
+
 export function stepMovement(s: MoveState, input: MoveInput, dt: number, layout: Layout): MoveState {
   const mag = Math.sqrt(input.x * input.x + input.z * input.z);
   if (mag < GameConfig.stickDeadzone) return s;
@@ -44,10 +52,10 @@ export function stepMovement(s: MoveState, input: MoveInput, dt: number, layout:
 
   for (const t of layout.transitions) {
     if (t.from === s.level && insideRect(t.rect, x, z)) {
-      return { x: t.arrive[0], z: t.arrive[1], level: t.to, heading };
+      return { x: snapMm(t.arrive[0]), z: snapMm(t.arrive[1]), level: t.to, heading };
     }
   }
-  return { x, z, level: s.level, heading };
+  return { x: snapMm(x), z: snapMm(z), level: s.level, heading };
 }
 
 /** Pushes a circle out of every wall box it overlaps. */

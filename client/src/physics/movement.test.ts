@@ -68,7 +68,7 @@ describe("stepMovement", () => {
     const s = run(at(-3, -4), 1, -1, 10);
     expect(s.z).toBeCloseTo(-5 + 0.35, 5);
     // Only the along-wall component of the run survives: 10 ticks * speed*dt / sqrt(2).
-    expect(s.x).toBeCloseTo(-3 + (10 * GameConfig.runSpeed * dt) / Math.SQRT2, 5);
+    expect(s.x).toBeCloseTo(-3 + (10 * GameConfig.runSpeed * dt) / Math.SQRT2, 2);
   });
 
   it("does not tunnel through a thin wall with a huge dt", () => {
