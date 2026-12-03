@@ -122,3 +122,13 @@ func ResetInputSeq(s Sim, userID string) Sim {
 	players[i].Tokens = InputTokenMax
 	return Sim{Tick: s.Tick, Players: players}
 }
+
+// RespawnAll puts everyone back on their spawn point (after a meeting, §9).
+func RespawnAll(s Sim, layout *movement.Layout) Sim {
+	players := s.copyPlayers()
+	for i := range players {
+		sp := layout.Spawns[players[i].Slot%len(layout.Spawns)]
+		players[i].State = movement.State{X: sp[0], Z: sp[1], Level: "deck"}
+	}
+	return Sim{Tick: s.Tick, Players: players}
+}

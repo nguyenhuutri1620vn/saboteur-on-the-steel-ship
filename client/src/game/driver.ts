@@ -9,6 +9,16 @@ export interface CharacterView {
 export interface RemoteView extends CharacterView {
   slot: number;
   name: string;
+  /** An eliminated player (the server only sends these to ghosts). */
+  ghost: boolean;
+}
+
+/** A body lying where a player was eliminated (R4). */
+export interface BodyView {
+  slot: number;
+  x: number;
+  z: number;
+  level: string;
 }
 
 /**
@@ -25,6 +35,8 @@ export interface GameDriver {
   me(alpha: number): CharacterView;
   /** Other players to draw this frame. */
   others(nowMs: number): RemoteView[];
+  /** Bodies I can see. */
+  bodies(): BodyView[];
   /** One line for the debug HUD. */
   debug(): string;
   dispose(): void;

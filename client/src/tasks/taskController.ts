@@ -31,10 +31,17 @@ export interface TaskController {
   action: HTMLButtonElement;
   /** Authoritative state from the server (TASK_STATE). */
   setState(state: TaskState): void;
+  /** Closes any open mini-game (meeting started, eliminated...). */
+  closePanel(): void;
   /** Called every frame with the rendered local position. */
   update(me: { x: number; z: number; level: string }, nowMs: number): void;
   /** Movement speed multiplier for the next input (slow while carrying a shell). */
   speedScale(): number;
+  /**
+   * A higher-priority action for the same button (Report, Ring bell), or null.
+   * Saboteurs and sailors share this button (§11).
+   */
+  setOverride(override: { label: string; run(): void } | null): void;
   /** Stations that should show a marker (doable for me). */
   doableStations(): string[];
   dispose(): void;
@@ -45,6 +52,7 @@ export function createTaskController(panelRoot: HTMLElement, link: TaskLink, lay
   const list = el("ul", { className: "hud-tasks" });
   const action = el("button", { type: "button", className: "hud-action", textContent: "Action", disabled: true });
   let near: string | null = null;
+  let override: { label: string; run(): void } | null = null;
   let open: { station: string; game: MiniGame; startedMs: number; solved: boolean } | null = null;
   let completeTimer = 0;
 
@@ -72,6 +80,10 @@ export function createTaskController(panelRoot: HTMLElement, link: TaskLink, lay
   };
 
   action.addEventListener("click", () => {
+    if (override && !open) {
+      override.run();
+      return;
+    }
     if (!near || open) return;
     const station = near;
     link.start(station);
@@ -105,14 +117,16 @@ export function createTaskController(panelRoot: HTMLElement, link: TaskLink, lay
           !st || st.level !== me.level || Math.hypot(st.pos[0] - me.x, st.pos[1] - me.z) > layout.stationRadius + LEAVE_MARGIN;
         if (far) close(true);
       }
-      const n = nearestDoable(state, layout, me)?.id ?? null;
-      if (n !== near) {
-        near = n;
-        action.textContent = n ? (STATION_ACTIONS[n] ?? "Use") : "Action";
-      }
-      action.disabled = !near || open !== null;
+      near = nearestDoable(state, layout, me)?.id ?? null;
+      const label = override ? override.label : near ? (STATION_ACTIONS[near] ?? "Use") : "Action";
+      if (action.textContent !== label) action.textContent = label;
+      action.disabled = (!near && !override) || open !== null;
     },
     speedScale: () => (state.carrying ? GameConfig.carrySpeedScale : 1),
+    closePanel: () => close(true),
+    setOverride(o) {
+      override = o;
+    },
     doableStations: () => layout.stations.filter((s) => isDoable(state, s.id)).map((s) => s.id),
     dispose() {
       close(false);

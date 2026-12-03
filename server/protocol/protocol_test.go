@@ -27,6 +27,12 @@ func TestClientParity(t *testing.T) {
 		"TASK_START":     OpTaskStart,
 		"TASK_CANCEL":    OpTaskCancel,
 		"TASK_COMPLETE":  OpTaskComplete,
+		"KILL_REQUEST":   OpKillRequest,
+		"KILL_YOU":       OpKillYou,
+		"MEETING_REPORT": OpMeetingReport,
+		"MEETING_BELL":   OpMeetingBell,
+		"MEETING_STATE":  OpMeetingState,
+		"VOTE_CAST":      OpVoteCast,
 		"STATE_VOYAGE":   OpStateVoyage,
 		"TASK_STATE":     OpTaskState,
 		"TASK_EFFECT":    OpTaskEffect,
@@ -54,8 +60,8 @@ func TestClientParity(t *testing.T) {
 }
 
 func TestEncodeSnapshot(t *testing.T) {
-	got := string(EncodeSnapshot(7, 3, []int64{0, -12000, 2500, 0, 157, 1, 5, 6, 1, -314}))
-	if got != "[7,3,2,0,-12000,2500,0,157,1,5,6,1,-314]" {
+	got := string(EncodeSnapshot(7, 3, []int64{0, -12000, 2500, 0, 157, 0, 1, 5, 6, 1, -314, 2}))
+	if got != "[7,3,2,0,-12000,2500,0,157,0,1,5,6,1,-314,2]" {
 		t.Fatalf("got %s", got)
 	}
 }

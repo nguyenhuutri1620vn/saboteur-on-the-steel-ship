@@ -126,3 +126,15 @@ func TestResetInputSeq(t *testing.T) {
 		t.Fatalf("seq 1 after reset: %v", err)
 	}
 }
+
+func TestRespawnAll(t *testing.T) {
+	s := NewSim(Lobby{Players: []LobbyPlayer{{UserID: "a"}, {UserID: "b"}}}, movement.ShipLayout)
+	moved := s.copyPlayers()
+	moved[1].State = movement.State{X: 5, Z: 3, Level: "hold"}
+	s.Players = moved
+	r := RespawnAll(s, movement.ShipLayout)
+	sp := movement.ShipLayout.Spawns[1]
+	if r.Players[1].State != (movement.State{X: sp[0], Z: sp[1], Level: "deck"}) || s.Players[1].State.Level != "hold" {
+		t.Fatalf("respawn %+v (input mutated: %v)", r.Players[1].State, s.Players[1].State.Level != "hold")
+	}
+}

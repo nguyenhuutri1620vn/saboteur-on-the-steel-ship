@@ -50,6 +50,12 @@ func CanSee(viewer, target Observer, layout *movement.Layout) bool {
 	return lineOfSight(viewer, target, layout)
 }
 
+// ClearLine reports whether nothing tall blocks the straight line between a and b
+// (same level assumed). Used for eliminations and reports.
+func ClearLine(a, b Observer, layout *movement.Layout) bool {
+	return a.Level == b.Level && lineOfSight(a, b, layout)
+}
+
 func inCone(look, dx, dz float64) bool {
 	diff := math.Atan2(dz, dx) - look
 	diff = math.Mod(diff+3*math.Pi, 2*math.Pi) - math.Pi // wrap to [-π, π)

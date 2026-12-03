@@ -15,6 +15,7 @@ export function createLocalDriver(spawnIndex: number): GameDriver {
     },
     me: (alpha) => blend(prev, curr, alpha),
     others: () => [],
+    bodies: () => [],
     debug: () => "sandbox",
     dispose() {},
   };

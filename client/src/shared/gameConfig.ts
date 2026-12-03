@@ -10,4 +10,12 @@ export const GameConfig = {
   runSpeed: 4.5,
   /** Speed multiplier while carrying a shell (T10); mirrors rules.CarrySpeedScale. */
   carrySpeedScale: 0.6,
+  /** Eliminations (mirror server/rules/kill.go). The server re-checks everything. */
+  killRange: 1.5,
+  killCooldownMs: 30_000,
+  killGraceMs: 15_000,
+  /** Inputs the saboteur stands still for after an elimination (~1 s). */
+  killFreezeInputs: 20,
+  /** Report a body within this distance (mirror rules.ReportRange). */
+  reportRange: 3,
 } as const;

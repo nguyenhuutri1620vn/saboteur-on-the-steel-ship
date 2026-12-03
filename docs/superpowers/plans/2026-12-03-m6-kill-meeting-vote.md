@@ -25,7 +25,7 @@
 | D13 | Report | The Action button becomes "Report" near a visible body (priority over tasks). The bell station shows "Ring bell". |
 | D14 | Disconnect (R10) | 30 s grace keeps the slot; after that the player is eliminated with no body. Win check runs. |
 
-## Protocol additions
+## Protocol additions (as implemented)
 
 | Op | Name | Dir | Payload |
 | --- | --- | --- | --- |
@@ -33,12 +33,21 @@
 | 30 | MEETING_REPORT | C→S | `{"body":slot}` |
 | 31 | MEETING_BELL | C→S | `{}` |
 | 40 | VOTE_CAST | C→S | `{"target":slot}` or `{"target":-1}` (skip) |
-| 104 | STATE_ALIVE | S→all | `{"dead":[slot…]}` (who is dead; public once a meeting summary shows it) — sent only at meeting start; your own death is sent to you at once in `KILL_YOU`. |
-| 120 | KILL_YOU | S→victim | `{}` |
-| 130 | MEETING_STATE | S→all | `{"phase","endsInMs","caller","reason":"body"\|"bell","dead":[slot…],"voted":[slot…],"result"?:{"ejected":slot\|-1,"role"?,"counts":{slot:n},"skip":n}}` |
-| 131 | MEETING_END | S→all | `{}` |
+| 120 | KILL_YOU | S→victim only | `{}` |
+| 130 | MEETING_STATE | S→all | `{"phase":"summary"\|"voting"\|"result"\|"ended","endsInMs","caller","reason":"body"\|"bell","body","dead":[slot…],"voted":[slot…],"result"?:{"ejected","role"?,"counts":[{slot,votes}],"skip"}}` |
 
-Snapshot entry gains a flag field: `[slot, x_mm, z_mm, level, heading_crad, flags]` (bit 0 = ghost, bit 1 = body). Bodies use the victim's slot with the body flag; the ghost of that slot is a separate entry flagged ghost (only to ghosts).
+Snapshot entries gain a 6th field, `flags` (1 = ghost, only ever sent to ghosts; 2 = body). Bodies use the victim's slot.
+
+## Changes made while implementing (review these)
+
+| # | Change |
+| --- | --- |
+| C1 | D3 freeze counts the killer's next 20 **inputs** (not ticks) on both sides, applied as speed scale 0, so client prediction stays exact. The client starts the freeze when it presses Eliminate. Meetings also use scale 0. |
+| C2 | Head-count win conditions (parity, all saboteurs gone) are checked only after a change in who is alive (elimination, ejection, leave). In production this is identical to §4; it lets 2-player dev rooms (1 vs 1) play tasks without an instant saboteur win. |
+| C3 | D14 simplified: leaving mid-game counts as eliminated with no body immediately; the 30 s reconnect window (R10) moves to M8. |
+| C4 | The bell is a station `bell` on the bridge at (-14.5, -3.9). |
+| C5 | Ghosts still collide with walls (one movement function); walking through walls (R3) is post-MVP. |
+| C6 | The ejected player's death is applied at the result; the win check runs when the result phase ends, so everyone sees the ejection first. |
 
 ## Tasks
 

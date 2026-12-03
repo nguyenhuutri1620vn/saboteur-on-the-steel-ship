@@ -1,7 +1,14 @@
 import * as THREE from "three";
 
 /** Blockout character: a capsule with a brass "nose" showing which way it faces (+X). */
-export function createCharacter(color: number): { object: THREE.Group; dispose(): void } {
+export interface CharacterMesh {
+  object: THREE.Group;
+  /** Ghosts are drawn see-through (R3). */
+  setGhost(ghost: boolean): void;
+  dispose(): void;
+}
+
+export function createCharacter(color: number): CharacterMesh {
   const body = new THREE.CapsuleGeometry(0.35, 0.9, 4, 12);
   body.translate(0, 0.8, 0);
   const nose = new THREE.BoxGeometry(0.25, 0.15, 0.2);
@@ -12,6 +19,13 @@ export function createCharacter(color: number): { object: THREE.Group; dispose()
   object.add(new THREE.Mesh(body, bodyMat), new THREE.Mesh(nose, noseMat));
   return {
     object,
+    setGhost(ghost) {
+      for (const m of [bodyMat, noseMat]) {
+        m.transparent = ghost;
+        m.opacity = ghost ? 0.35 : 1;
+        m.depthWrite = !ghost;
+      }
+    },
     dispose() {
       body.dispose();
       nose.dispose();

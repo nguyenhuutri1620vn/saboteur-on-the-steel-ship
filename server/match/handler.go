@@ -43,6 +43,20 @@ type roomState struct {
 	tasks        map[string]rules.PlayerTasks
 	voyage       int
 	devMode      bool
+	// M6: eliminations and meetings.
+	dead      map[string]bool
+	bodies    []body
+	nextKill  map[string]int64 // tick from which each saboteur may eliminate again
+	freeze    map[string]int   // inputs left to hold still after an elimination
+	bellsUsed map[string]int
+	meeting   *rules.Meeting
+}
+
+// body lies where a player was eliminated until the next meeting (R4).
+type body struct {
+	slot  int
+	x, z  float64
+	level string
 }
 
 // StationTolerance is extra distance allowed over the layout's station radius (latency).
@@ -158,6 +172,12 @@ func (h *handler) MatchJoin(_ context.Context, logger runtime.Logger, _ *sql.DB,
 			sendRole(logger, dispatcher, s, p)
 			sendTaskState(logger, dispatcher, s, p)
 			sendJSON(logger, dispatcher, protocol.OpStateVoyage, protocol.Voyage{Percent: s.voyage}, []runtime.Presence{p})
+			if s.dead[p.GetUserId()] {
+				sendJSON(logger, dispatcher, protocol.OpKillYou, struct{}{}, []runtime.Presence{p})
+			}
+			if s.meeting != nil {
+				sendJSON(logger, dispatcher, protocol.OpMeetingState, meetingPayload(s), []runtime.Presence{p})
+			}
 		}
 	}
 	broadcastLobby(logger, dispatcher, s)
@@ -176,13 +196,16 @@ func (h *handler) MatchLeave(_ context.Context, logger runtime.Logger, _ *sql.DB
 		if removed && s.started() {
 			s.sim = rules.RemovePlayer(s.sim, p.GetUserId())
 			delete(s.tasks, p.GetUserId())
+			// Leaving mid-game counts as eliminated with no body (R10; the 30 s
+			// reconnect window is not implemented yet).
+			s.dead[p.GetUserId()] = true
 		}
 		changed = changed || removed
 	}
 	if changed {
 		broadcastLobby(logger, dispatcher, s)
 		if s.started() {
-			updateVoyageAndCheckWin(logger, dispatcher, s)
+			updateVoyageAndCheckWin(logger, dispatcher, s, true)
 		}
 	}
 	return s
@@ -196,6 +219,9 @@ func (h *handler) MatchLoop(ctx context.Context, logger runtime.Logger, _ *sql.D
 	}
 	for _, m := range messages {
 		h.handleMessage(logger, dispatcher, s, m)
+	}
+	if s.started() && s.meeting != nil {
+		advanceMeeting(logger, dispatcher, s)
 	}
 	if s.started() {
 		sendSnapshots(logger, dispatcher, s)
@@ -235,6 +261,15 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 		broadcastLobby(logger, dispatcher, s)
 		s.tasks = map[string]rules.PlayerTasks{}
 		s.voyage = 0
+		s.dead = map[string]bool{}
+		s.bodies = nil
+		s.nextKill = map[string]int64{}
+		s.freeze = map[string]int{}
+		s.bellsUsed = map[string]int{}
+		s.meeting = nil
+		for _, p := range s.lobby.Players {
+			s.nextKill[p.UserID] = s.sim.Tick + rules.KillGraceTicks
+		}
 		sendGameStarted(logger, dispatcher, s, nil)
 		for _, p := range s.lobby.Players {
 			s.tasks[p.UserID] = rules.NewPlayerTasks()
@@ -253,19 +288,40 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 			logger.Debug("bad INPUT_MOVE from %s", sender.GetUserId())
 			return
 		}
+		uid := sender.GetUserId()
 		scale := 1.0
-		if s.tasks[sender.GetUserId()].Carrying() {
+		switch {
+		case s.meeting != nil || s.freeze[uid] > 0:
+			// Held still (meeting, or the ~1 s after an elimination). Scale 0 keeps the
+			// input sequence and token bucket identical to the client's prediction.
+			scale = 0
+		case s.tasks[uid].Carrying():
 			scale = rules.CarrySpeedScale
 		}
-		next, err := rules.ApplyInput(s.sim, sender.GetUserId(), in.Seq, in.IX, in.IZ, in.Look, scale, movement.ShipLayout)
+		next, err := rules.ApplyInput(s.sim, uid, in.Seq, in.IX, in.IZ, in.Look, scale, movement.ShipLayout)
 		if err != nil {
-			logger.Debug("input from %s dropped: %v", sender.GetUserId(), err)
+			logger.Debug("input from %s dropped: %v", uid, err)
 			return
 		}
 		s.sim = next
+		if s.meeting == nil && s.freeze[uid] > 0 {
+			s.freeze[uid]--
+		}
 	case protocol.OpTaskStart, protocol.OpTaskCancel, protocol.OpTaskComplete:
-		if s.started() {
+		if s.started() && s.meeting == nil {
 			h.handleTask(logger, dispatcher, s, sender, m)
+		}
+	case protocol.OpKillRequest:
+		if s.started() {
+			handleKill(logger, dispatcher, s, sender, m.GetData())
+		}
+	case protocol.OpMeetingReport, protocol.OpMeetingBell:
+		if s.started() {
+			handleMeetingCall(logger, dispatcher, s, sender, m.GetOpCode(), m.GetData())
+		}
+	case protocol.OpVoteCast:
+		if s.started() {
+			handleVote(logger, dispatcher, s, sender, m.GetData())
 		}
 	default:
 		logger.Debug("dropping unknown opcode %d from %s", m.GetOpCode(), sender.GetUserId())
@@ -329,7 +385,7 @@ func (h *handler) handleTask(logger runtime.Logger, dispatcher runtime.MatchDisp
 		broadcastJSON(logger, dispatcher, protocol.OpTaskEffect, protocol.TaskEffect{Station: res.Effect})
 	}
 	if res.TaskDone {
-		updateVoyageAndCheckWin(logger, dispatcher, s)
+		updateVoyageAndCheckWin(logger, dispatcher, s, false)
 	}
 }
 
@@ -351,15 +407,22 @@ func nearStation(s *roomState, userID, stationID string) bool {
 	return false
 }
 
-func updateVoyageAndCheckWin(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState) {
+// updateVoyageAndCheckWin recomputes the bar and checks every win condition. crewChanged
+// is true after an elimination, ejection or leave (enables the head-count conditions).
+func updateVoyageAndCheckWin(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState, crewChanged bool) bool {
 	percent := rules.VoyagePercent(s.tasks, s.roles)
 	if percent != s.voyage {
 		s.voyage = percent
 		broadcastJSON(logger, dispatcher, protocol.OpStateVoyage, protocol.Voyage{Percent: percent})
 	}
-	if over, ok := rules.CheckWin(rules.WinState{VoyagePercent: percent}); ok {
+	sailors, saboteurs := rules.Living(s.roles, s.dead)
+	over, ok := rules.CheckWin(rules.WinState{
+		VoyagePercent: percent, LivingSailors: sailors, LivingSaboteurs: saboteurs, CheckCrew: crewChanged,
+	})
+	if ok {
 		endGame(logger, dispatcher, s, over)
 	}
+	return ok
 }
 
 // endGame announces the winner and every role, then reopens the lobby for the next match.
@@ -375,6 +438,7 @@ func endGame(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomS
 	s.roles = nil
 	s.tasks = nil
 	s.voyage = 0
+	s.dead, s.bodies, s.nextKill, s.freeze, s.bellsUsed, s.meeting = nil, nil, nil, nil, nil, nil
 	_ = dispatcher.MatchLabelUpdate(label(s.lobby))
 	broadcastLobby(logger, dispatcher, s)
 }
@@ -447,13 +511,14 @@ func observer(p rules.SimPlayer) visibility.Observer {
 	return visibility.Observer{X: p.State.X, Z: p.State.Z, Level: p.State.Level, Look: p.Look}
 }
 
-func appendEntry(entries []int64, p rules.SimPlayer) []int64 {
+func appendEntry(entries []int64, slot int, st movement.State, flags int64) []int64 {
 	return append(entries,
-		int64(p.Slot),
-		int64(math.Round(p.State.X*1000)),
-		int64(math.Round(p.State.Z*1000)),
-		int64(movement.ShipLayout.LevelIndex(p.State.Level)),
-		int64(math.Round(p.State.Heading*100)),
+		int64(slot),
+		int64(math.Round(st.X*1000)),
+		int64(math.Round(st.Z*1000)),
+		int64(movement.ShipLayout.LevelIndex(st.Level)),
+		int64(math.Round(st.Heading*100)),
+		flags,
 	)
 }
 
@@ -467,10 +532,24 @@ func sendSnapshots(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s 
 			continue
 		}
 		viewer := observer(p)
-		entries = appendEntry(entries[:0], p)
+		ghostView := s.dead[p.UserID] // ghosts see everyone; the living never see ghosts (R3)
+		entries = appendEntry(entries[:0], p.Slot, p.State, ghostFlag(s, p.UserID))
 		for _, o := range s.sim.Players {
-			if o.UserID != p.UserID && visibility.CanSee(viewer, observer(o), movement.ShipLayout) {
-				entries = appendEntry(entries, o)
+			if o.UserID == p.UserID {
+				continue
+			}
+			if s.dead[o.UserID] {
+				if ghostView {
+					entries = appendEntry(entries, o.Slot, o.State, protocol.FlagGhost)
+				}
+			} else if ghostView || visibility.CanSee(viewer, observer(o), movement.ShipLayout) {
+				entries = appendEntry(entries, o.Slot, o.State, 0)
+			}
+		}
+		for _, b := range s.bodies {
+			bo := visibility.Observer{X: b.x, Z: b.z, Level: b.level}
+			if ghostView || visibility.CanSee(viewer, bo, movement.ShipLayout) {
+				entries = appendEntry(entries, b.slot, movement.State{X: b.x, Z: b.z, Level: b.level}, protocol.FlagBody)
 			}
 		}
 		payload := protocol.EncodeSnapshot(s.sim.Tick, p.LastSeq, entries)

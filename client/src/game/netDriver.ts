@@ -4,8 +4,8 @@ import type { Room } from "../net/room";
 import { SHIP_LAYOUT } from "../physics/layout";
 import type { MoveState } from "../physics/movement";
 import { GameConfig } from "../shared/gameConfig";
-import type { Snapshot } from "../shared/protocol";
-import { blend, type GameDriver, type RemoteView } from "./driver";
+import { SnapshotFlag, type Snapshot } from "../shared/protocol";
+import { blend, type BodyView, type GameDriver, type RemoteView } from "./driver";
 
 const levelId = (index: number) => SHIP_LAYOUT.levels[index]?.id ?? "deck";
 
@@ -21,16 +21,30 @@ export function createNetDriver(room: Room): GameDriver {
   const clock = new ServerClock(1000 / GameConfig.tickHz);
   let prev: MoveState = predictor.state;
   let lastTick = 0;
+  let ghosts = new Set<number>();
+  let bodies: BodyView[] = [];
 
   const onSnapshot = (snap: Snapshot) => {
     lastTick = snap.tick;
     clock.onSnapshot(snap.tick, performance.now());
     const others = [];
+    const nextGhosts = new Set<number>();
+    const nextBodies: BodyView[] = [];
     for (const p of snap.players) {
       const state = { x: p.xMm / 1000, z: p.zMm / 1000, level: p.level, heading: p.headingCrad / 100 };
-      if (p.slot === mySlot) predictor.reconcile(snap.ackSeq, { x: state.x, z: state.z, level: levelId(p.level) });
-      else others.push({ slot: p.slot, state });
+      if (p.flags & SnapshotFlag.BODY) {
+        nextBodies.push({ slot: p.slot, x: state.x, z: state.z, level: levelId(p.level) });
+        continue;
+      }
+      if (p.slot === mySlot) {
+        predictor.reconcile(snap.ackSeq, { x: state.x, z: state.z, level: levelId(p.level) });
+        continue;
+      }
+      if (p.flags & SnapshotFlag.GHOST) nextGhosts.add(p.slot);
+      others.push({ slot: p.slot, state });
     }
+    ghosts = nextGhosts;
+    bodies = nextBodies;
     buffer.push(snap.tick, others);
   };
   room.events = { ...room.events, onSnapshot };
@@ -47,10 +61,21 @@ export function createNetDriver(room: Room): GameDriver {
       const out: RemoteView[] = [];
       for (const slot of buffer.slots()) {
         const s = buffer.sample(slot, t);
-        if (s) out.push({ slot, name: room.slots[slot]?.name ?? "?", x: s.x, z: s.z, level: levelId(s.level), heading: s.heading });
+        if (s) {
+          out.push({
+            slot,
+            name: room.slots[slot]?.name ?? "?",
+            x: s.x,
+            z: s.z,
+            level: levelId(s.level),
+            heading: s.heading,
+            ghost: ghosts.has(slot),
+          });
+        }
       }
       return out;
     },
+    bodies: () => bodies,
     debug: () =>
       `tick ${lastTick} · visible ${buffer.slots().length} · pending ${predictor.pending} · corrections ${predictor.corrections}`,
     dispose() {

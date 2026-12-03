@@ -208,6 +208,38 @@ describe("Room tasks (M5)", () => {
   });
 });
 
+describe("Room eliminations and meetings (M6)", () => {
+  it("tracks ghost and meeting state and sends requests", async () => {
+    const { conn, socket, push } = fakeConn();
+    const res = await createRoom(conn, "Ann");
+    if (!res.ok) throw new Error("join failed");
+    const room = res.room;
+    const onKilled = vi.fn();
+    const onMeeting = vi.fn();
+    room.events = { onKilled, onMeeting };
+    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann" }] });
+    push(OpCode.KILL_YOU, {});
+    expect(onKilled).toHaveBeenCalled();
+    expect(room.ghost).toBe(true);
+    const ms = { phase: "voting", endsInMs: 1000, caller: 0, reason: "bell", body: -1, dead: [0], voted: [] };
+    push(OpCode.MEETING_STATE, ms);
+    expect(room.meeting).toEqual(ms);
+    push(OpCode.MEETING_STATE, { ...ms, phase: "ended" });
+    expect(room.meeting).toBeNull();
+    expect(onMeeting).toHaveBeenCalledTimes(2);
+    room.sendKill(2);
+    room.sendReport(1);
+    room.sendBell();
+    room.sendVote(-1);
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.KILL_REQUEST, '{"target":2}');
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.MEETING_REPORT, '{"body":1}');
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.MEETING_BELL, "{}");
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.VOTE_CAST, '{"target":-1}');
+    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann" }] });
+    expect(room.ghost).toBe(false);
+  });
+});
+
 describe("roomErrorMessage", () => {
   it("falls back to a generic message", () => {
     expect(roomErrorMessage(new TypeError("Failed to fetch"))).toBe(RoomMessages.generic);

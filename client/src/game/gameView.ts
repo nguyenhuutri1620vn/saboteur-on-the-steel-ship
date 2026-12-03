@@ -12,9 +12,10 @@ import { createShipEffects } from "../render/effects";
 import { createNameTag } from "../render/nameTag";
 import { createShipView } from "../render/shipView";
 import { GameConfig } from "../shared/gameConfig";
-import { encodeLook, type TaskState } from "../shared/protocol";
+import { encodeLook, type Role, type TaskState } from "../shared/protocol";
 import { createTaskController, type TaskLink } from "../tasks/taskController";
 import { el } from "../ui/dom";
+import { bellAvailable, killTarget, reportTarget } from "./actions";
 import type { GameDriver } from "./driver";
 
 export const SPACE_NAMES: Record<SpaceId, string> = {
@@ -35,19 +36,35 @@ export interface GameHandle {
   setVoyage(percent: number): void;
   /** Visual task effect (TASK_EFFECT). */
   playEffect(station: string): void;
+  /** My secret role: saboteurs get the red button (the only HUD difference, §11). */
+  setRole(role: Role): void;
+  /** I was eliminated: ghost view, no red button, tasks continue (R2, R3). */
+  setGhost(): void;
+  /** A meeting is running (everyone holds still) or ended (fresh 15 s grace). */
+  setMeeting(active: boolean): void;
   /** Same as tapping Leave: dispose and call onExit. */
   exit(): void;
   dispose(): void;
 }
 
+/** Requests the game view sends to the server. */
+export interface GameLink extends TaskLink {
+  kill(slot: number): void;
+  report(bodySlot: number): void;
+  bell(): void;
+}
+
 /** Sandbox: no server, so finished visual tasks play their effect locally. */
-function sandboxLink(play: (station: string) => void): TaskLink {
+function sandboxLink(play: (station: string) => void): GameLink {
   return {
     start() {},
     cancel() {},
     complete(station) {
       if (station === "furnace" || station === "bow-turret") play(station);
     },
+    kill() {},
+    report() {},
+    bell() {},
   };
 }
 
@@ -55,7 +72,7 @@ function sandboxLink(play: (station: string) => void): TaskLink {
  * The in-match screen: renderer, ship, characters, third-person camera, touch and
  * keyboard input, HUD. Positions come from the driver (local sandbox or network).
  */
-export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => void, link?: TaskLink): GameHandle {
+export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => void, gameLink?: GameLink): GameHandle {
   const layout = SHIP_LAYOUT;
   const canvas = el("canvas", { className: "game-canvas" });
   const left = el("div", { className: "touch-zone left" });
@@ -73,7 +90,23 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   const container = el("div", { className: "game" }, canvas, left, right, hud, panelRoot);
   root.append(container);
   const effects = createShipEffects(layout);
-  const tasks = createTaskController(panelRoot, link ?? sandboxLink((s) => effects.play(s)), layout);
+  const link = gameLink ?? sandboxLink((s) => effects.play(s));
+  const tasks = createTaskController(panelRoot, link, layout);
+  const killButton = el("button", { type: "button", className: "hud-kill", textContent: "Eliminate", disabled: true });
+  let saboteur = false;
+  let ghost = false;
+  let meeting = false;
+  let bellUsed = false;
+  let freezeInputs = 0;
+  let killReadyAt = performance.now() + GameConfig.killGraceMs;
+  let killSlot: number | null = null;
+  killButton.addEventListener("click", () => {
+    if (killSlot === null) return;
+    link.kill(killSlot);
+    // Same input count as the server's freeze, so prediction stays in step.
+    freezeInputs = GameConfig.killFreezeInputs;
+    killReadyAt = performance.now() + GameConfig.killCooldownMs;
+  });
   hud.append(
     el("div", { className: "hud-top-left" }, spaceLabel, tasks.list, fpsLabel, netLabel),
     voyage,
@@ -118,6 +151,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     remotes.delete(slot);
   };
 
+  const bodies = new Map<number, ReturnType<typeof createCharacter>>();
   let cam: OrbitCamera = { yaw: 0, pitch: (20 * Math.PI) / 180 };
   const keyboard = createKeyboard();
   const joystick = createJoystick(left);
@@ -126,7 +160,10 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   const loop = new FixedLoop(1 / GameConfig.tickHz, () => {
     const stick = strongerStick(joystick.stick, keyboardStick(keyboard.pressed));
     const move = cameraRelativeMove(stick, cam.yaw);
-    driver.tick(quantizeAxis(move.x), quantizeAxis(move.z), encodeLook(cam.yaw), tasks.speedScale());
+    let scale = tasks.speedScale();
+    if (meeting || freezeInputs > 0) scale = 0;
+    if (!meeting && freezeInputs > 0) freezeInputs--;
+    driver.tick(quantizeAxis(move.x), quantizeAxis(move.z), encodeLook(cam.yaw), scale);
   });
 
   const raycaster = new THREE.Raycaster();
@@ -160,6 +197,27 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     me.object.position.set(view.x, y, view.z);
     me.object.rotation.y = -view.heading;
     tasks.update(view, nowMs);
+    const others = driver.others(nowMs);
+    const bodiesNow = driver.bodies();
+    const ctx = { me: view, ghost, saboteur, others, bodies: bodiesNow, bellUsed, meeting };
+    const bodyToReport = reportTarget(ctx);
+    if (bodyToReport) tasks.setOverride({ label: "Report", run: () => link.report(bodyToReport.slot) });
+    else if (bellAvailable(ctx, layout)) {
+      tasks.setOverride({
+        label: "Ring bell",
+        run: () => {
+          bellUsed = true;
+          link.bell();
+        },
+      });
+    } else tasks.setOverride(null);
+    if (saboteur) {
+      const t = killTarget(ctx);
+      killSlot = t ? t.slot : null;
+      const wait = Math.ceil((killReadyAt - nowMs) / 1000);
+      killButton.disabled = killSlot === null || wait > 0 || ghost;
+      killButton.textContent = wait > 0 ? `Eliminate ${wait}` : "Eliminate";
+    }
     // Dev builds only: expose the position for end-to-end tests.
     if (import.meta.env.DEV) container.dataset.pos = `${view.x.toFixed(2)},${view.z.toFixed(2)},${view.level}`;
     effects.setMarkers(tasks.doableStations());
@@ -167,14 +225,37 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
 
     // Other players. Only the same level is drawn (the deck plate hides the other anyway).
     const seen = new Set<number>();
-    for (const o of driver.others(nowMs)) {
+    for (const o of others) {
       seen.add(o.slot);
       const r = remoteFor(o.slot, o.name);
+      r.character.setGhost(o.ghost);
       r.character.object.visible = o.level === view.level;
       r.character.object.position.set(o.x, floorY(o.level), o.z);
       r.character.object.rotation.y = -o.heading;
     }
     for (const slot of [...remotes.keys()]) if (!seen.has(slot)) removeRemote(slot);
+
+    // Bodies lie where the player fell (R4), drawn on their level only.
+    const seenBodies = new Set<number>();
+    for (const b of bodiesNow) {
+      seenBodies.add(b.slot);
+      let mesh = bodies.get(b.slot);
+      if (!mesh) {
+        mesh = createCharacter(SLOT_COLORS[b.slot % SLOT_COLORS.length]!);
+        mesh.object.rotation.z = Math.PI / 2;
+        scene.add(mesh.object);
+        bodies.set(b.slot, mesh);
+      }
+      mesh.object.visible = b.level === view.level;
+      mesh.object.position.set(b.x + 0.8, floorY(b.level) + 0.35, b.z);
+    }
+    for (const [slot, mesh] of [...bodies]) {
+      if (!seenBodies.has(slot)) {
+        scene.remove(mesh.object);
+        mesh.dispose();
+        bodies.delete(slot);
+      }
+    }
 
     // Third-person camera with a raycast so it never goes through walls or ceilings.
     head.set(view.x, y + CameraConfig.headHeight, view.z);
@@ -212,6 +293,8 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     joystick.dispose();
     drag.dispose();
     for (const slot of [...remotes.keys()]) removeRemote(slot);
+    for (const mesh of bodies.values()) mesh.dispose();
+    bodies.clear();
     tasks.dispose();
     effects.dispose();
     ship.dispose();
@@ -236,6 +319,22 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
       voyageText.textContent = `Voyage ${percent}%`;
     },
     playEffect: (s) => effects.play(s),
+    setRole(role) {
+      saboteur = role === "saboteur";
+      if (saboteur && !killButton.isConnected) hud.append(killButton);
+      if (!saboteur) killButton.remove();
+    },
+    setGhost() {
+      ghost = true;
+      me.setGhost(true);
+      killButton.remove();
+      tasks.closePanel();
+    },
+    setMeeting(active) {
+      if (active) tasks.closePanel();
+      if (meeting && !active) killReadyAt = performance.now() + GameConfig.killGraceMs;
+      meeting = active;
+    },
     exit: leave,
     dispose,
   };

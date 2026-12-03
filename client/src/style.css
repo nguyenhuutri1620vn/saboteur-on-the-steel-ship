@@ -272,3 +272,43 @@ canvas { display: block; width: 100%; height: 100%; }
 .game-over.sailors h2 { color: var(--teal); }
 .game-over.saboteurs h2 { color: #d64545; }
 .players .tags.saboteur { color: #d64545; }
+
+/* --- Eliminations and meetings (M6) --- */
+.hud-kill {
+  pointer-events: auto;
+  position: absolute;
+  right: calc(122px + env(safe-area-inset-right));
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  border: 3px solid #d64545;
+  background: rgba(60, 16, 16, 0.9);
+  color: #ffd9d9;
+  font: 600 13px system-ui, sans-serif;
+  padding: 4px;
+}
+.hud-kill:disabled { opacity: 0.35; }
+.meeting-overlay { z-index: 15; background: rgba(8, 12, 14, 0.8); }
+.meeting { gap: 8px; max-height: 100%; overflow-y: auto; }
+.meeting .status { color: var(--text); }
+.meeting-timer { text-align: center; font-variant-numeric: tabular-nums; }
+.vote-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.vote-option, .vote-skip {
+  min-height: 46px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 2px solid #50626a;
+  background: #1d2a30;
+  color: var(--text);
+  font: inherit;
+}
+.vote-skip { justify-content: center; }
+.vote-option[data-mine="1"], .vote-skip[data-mine="1"] { border-color: var(--brass); }
+.vote-option:disabled, .vote-skip:disabled { opacity: 0.75; }
+.vote-mark { color: var(--teal); font-size: 13px; }
+.meeting-result { margin: 0; text-align: center; font-weight: 600; color: var(--brass); min-height: 1.2em; }

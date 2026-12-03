@@ -13,11 +13,17 @@ const (
 	OpTaskStart     int64 = 10  // client→server: {"station"} opens a task mini-game
 	OpTaskCancel    int64 = 11  // client→server: {} closes it without progress
 	OpTaskComplete  int64 = 12  // client→server: {"station"} finishes the open step
+	OpKillRequest   int64 = 20  // client→server: {"target": slot} saboteur eliminates a player
+	OpMeetingReport int64 = 30  // client→server: {"body": slot} report a body
+	OpMeetingBell   int64 = 31  // client→server: {} ring the alarm bell
+	OpVoteCast      int64 = 40  // client→server: {"target": slot | -1 for skip}
 	OpStateLobby    int64 = 100 // full lobby snapshot, to everyone
-	OpStateSnapshot int64 = 101 // per recipient: [tick, ackSeq, n, (slot, x_mm, z_mm, level, heading_crad)*n]
+	OpStateSnapshot int64 = 101 // per recipient: [tick, ackSeq, n, (slot, x_mm, z_mm, level, heading_crad, flags)*n]
 	OpStateVoyage   int64 = 102 // to everyone: {"percent"}
 	OpTaskState     int64 = 110 // private: this player's task list
 	OpTaskEffect    int64 = 111 // to everyone: {"station"} a visual task was completed by a sailor
+	OpKillYou       int64 = 120 // private, to the victim only: {} you were eliminated
+	OpMeetingState  int64 = 130 // to everyone: meeting phase, timer, votes cast, result
 	OpGameStart     int64 = 200 // client→server: host asks to start; optional {"saboteur": userId} in dev mode
 	OpGameStarted   int64 = 201 // the room left the lobby phase; {"players": [...]} in slot order
 	OpGameRole      int64 = 202 // private: this player's own role (+ saboteur teammates)
@@ -62,8 +68,14 @@ type GameStarted struct {
 	Players []LobbyPlayer `json:"players"`
 }
 
-// SnapshotEntryLen is the number of ints per player in STATE_SNAPSHOT.
-const SnapshotEntryLen = 5
+// SnapshotEntryLen is the number of ints per entry in STATE_SNAPSHOT.
+const SnapshotEntryLen = 6
+
+// Snapshot entry flags (bit set).
+const (
+	FlagGhost = 1 // an eliminated player (only ever sent to ghosts)
+	FlagBody  = 2 // a body lying where the player fell (R4)
+)
 
 // EncodeSnapshot builds a STATE_SNAPSHOT payload as a flat JSON int array.
 func EncodeSnapshot(tick, ackSeq int64, entries []int64) []byte {
@@ -172,4 +184,41 @@ type FindRoomRequest struct {
 // FindRoomResponse is returned by the find_room RPC.
 type FindRoomResponse struct {
 	MatchID string `json:"matchId"`
+}
+
+// TargetRequest is the KILL_REQUEST and VOTE_CAST payload.
+type TargetRequest struct {
+	Target *int `json:"target"`
+}
+
+// ReportRequest is the MEETING_REPORT payload.
+type ReportRequest struct {
+	Body *int `json:"body"`
+}
+
+// VoteCount is one row of a meeting result.
+type VoteCount struct {
+	Slot  int `json:"slot"`
+	Votes int `json:"votes"`
+}
+
+// MeetingResult is filled in the result phase. Role is the ejected player's role (R9: on).
+type MeetingResult struct {
+	Ejected int         `json:"ejected"`
+	Role    string      `json:"role,omitempty"`
+	Counts  []VoteCount `json:"counts"`
+	Skip    int         `json:"skip"`
+}
+
+// MeetingState is the MEETING_STATE payload. Phase "ended" means the voyage resumes.
+// Votes stay anonymous: only who has voted is listed, never for whom.
+type MeetingState struct {
+	Phase    string         `json:"phase"`
+	EndsInMs int64          `json:"endsInMs"`
+	Caller   int            `json:"caller"`
+	Reason   string         `json:"reason"`
+	Body     int            `json:"body"`
+	Dead     []int          `json:"dead"`
+	Voted    []int          `json:"voted"`
+	Result   *MeetingResult `json:"result,omitempty"`
 }

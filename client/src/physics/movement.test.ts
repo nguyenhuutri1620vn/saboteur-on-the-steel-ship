@@ -109,7 +109,7 @@ describe("ship layout", () => {
     });
 
   it("every station is reachable: in a space, clear of walls", () => {
-    expect(SHIP_LAYOUT.stations.map((s) => s.task).sort()).toEqual(["T01", "T04", "T08", "T08", "T08", "T10", "T10"]);
+    expect(SHIP_LAYOUT.stations.map((s) => s.task).sort()).toEqual(["", "T01", "T04", "T08", "T08", "T08", "T10", "T10"]);
     for (const st of SHIP_LAYOUT.stations) {
       expect(clear(st.level, ...st.pos), st.id).toBe(true);
       expect(spaceAt(SHIP_LAYOUT, st.level, ...st.pos), st.id).not.toBeNull();

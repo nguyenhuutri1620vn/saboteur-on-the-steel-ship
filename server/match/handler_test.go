@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
 
@@ -423,12 +424,28 @@ func TestInputDroppedBeforeStartAndWhenMalformed(t *testing.T) {
 }
 
 func TestLeaverRemovedFromSnapshots(t *testing.T) {
-	r := startedRoom(t)
+	r := roomOf(t, 4) // Ann saboteur + 3 sailors, so one leaving does not end the match
 	r.leave(bob)
 	r.loop()
 	snaps := snapshotsTo(r.d, "s1")
-	if last := snaps[len(snaps)-1]; last[2] != 1 {
-		t.Fatalf("snapshot still has %d players", last[2])
+	last := snaps[len(snaps)-1]
+	for i := 0; i < int(last[2]); i++ {
+		if last[3+i*protocol.SnapshotEntryLen] == 1 {
+			t.Fatalf("leaver (slot 1) still in snapshot %v", last)
+		}
+	}
+	if r.d.last(protocol.OpGameOver) != nil {
+		t.Fatal("match ended")
+	}
+}
+
+func TestOnlySailorLeavingGivesSaboteursTheWin(t *testing.T) {
+	r := startedRoom(t)
+	r.leave(bob)
+	var over protocol.GameOver
+	_ = json.Unmarshal(r.d.last(protocol.OpGameOver).data, &over)
+	if over.Winner != "saboteurs" || over.Reason != "parity" {
+		t.Fatalf("over = %+v", over)
 	}
 }
 
@@ -714,5 +731,255 @@ func TestAllSailorTasksWinAndReturnToLobby(t *testing.T) {
 	r.loop(fakeData{ann, protocol.OpGameStart, nil})
 	if r.lobby().Phase != "started" {
 		t.Fatal("could not start a second match")
+	}
+}
+
+// --- eliminations, meetings, votes (M6) ---
+
+var (
+	cid = fakePresence{"u3", "s3"}
+	dan = fakePresence{"u4", "s4"}
+)
+
+// roomOf starts a dev room with n players (Ann, Bob, Cid, Dan); Ann is the saboteur.
+func roomOf(t *testing.T, n int) *room {
+	r := newRoom(t, 2)
+	for i, p := range []fakePresence{ann, bob, cid, dan}[:n] {
+		r.join(p, []string{"Ann", "Bob", "Cid", "Dan"}[i])
+	}
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	return r
+}
+
+func setPos(r *room, slot int, x, z float64, level string) {
+	s := r.state.(*roomState)
+	for i := range s.sim.Players {
+		if s.sim.Players[i].Slot == slot {
+			s.sim.Players[i].State = movement.State{X: x, Z: z, Level: level}
+		}
+	}
+}
+
+func skipGrace(r *room) {
+	s := r.state.(*roomState)
+	for id := range s.nextKill {
+		s.nextKill[id] = 0
+	}
+}
+
+func target(p fakePresence, op int64, slot int) fakeData {
+	return fakeData{p, op, []byte(fmt.Sprintf(`{"target":%d}`, slot))}
+}
+
+func lastMeeting(t *testing.T, d *fakeDispatcher) protocol.MeetingState {
+	t.Helper()
+	s := d.last(protocol.OpMeetingState)
+	if s == nil || s.to != nil {
+		t.Fatalf("MEETING_STATE missing or not broadcast")
+	}
+	var m protocol.MeetingState
+	_ = json.Unmarshal(s.data, &m)
+	return m
+}
+
+func TestKillRules(t *testing.T) {
+	r := roomOf(t, 4)
+	setPos(r, 0, 5, 3, "hold")
+	setPos(r, 1, 6, 3, "hold")
+	// Grace period at match start.
+	r.loop(target(ann, protocol.OpKillRequest, 1))
+	if r.state.(*roomState).dead["u2"] {
+		t.Fatal("killed during the start grace")
+	}
+	skipGrace(r)
+	// A sailor cannot eliminate.
+	r.loop(target(bob, protocol.OpKillRequest, 0))
+	if r.state.(*roomState).dead["u1"] {
+		t.Fatal("sailor killed")
+	}
+	r.loop(target(ann, protocol.OpKillRequest, 1))
+	s := r.state.(*roomState)
+	if !s.dead["u2"] || len(s.bodies) != 1 || s.bodies[0].slot != 1 {
+		t.Fatalf("kill failed: dead=%v bodies=%v", s.dead, s.bodies)
+	}
+	// Only Bob is told, privately.
+	k := r.d.last(protocol.OpKillYou)
+	if k == nil || len(k.to) != 1 || k.to[0].GetSessionId() != "s2" {
+		t.Fatalf("KILL_YOU = %+v", k)
+	}
+	// Cooldown: Cid next to Ann survives a second request.
+	setPos(r, 2, 4, 3, "hold")
+	r.loop(target(ann, protocol.OpKillRequest, 2))
+	if s.dead["u3"] {
+		t.Fatal("killed during cooldown")
+	}
+	// The killer is held still for KillFreezeTicks inputs.
+	x0 := s.sim.Players[0].State.X
+	r.loop(fakeData{ann, protocol.OpInputMove, []byte("[1,100,0,0]")})
+	if r.state.(*roomState).sim.Players[0].State.X != x0 {
+		t.Fatal("killer moved during the freeze")
+	}
+}
+
+func TestKillOutOfRangeRejected(t *testing.T) {
+	r := roomOf(t, 3)
+	skipGrace(r)
+	setPos(r, 0, 5, 3, "hold")
+	setPos(r, 1, 7, 3, "hold")
+	r.loop(target(ann, protocol.OpKillRequest, 1))
+	setPos(r, 1, 5, 3, "deck")
+	r.loop(target(ann, protocol.OpKillRequest, 1))
+	if r.state.(*roomState).dead["u2"] {
+		t.Fatal("killed out of range / other level")
+	}
+}
+
+func TestLastSailorKilledSaboteursWin(t *testing.T) {
+	r := startedRoom(t)
+	skipGrace(r)
+	setPos(r, 0, 5, 3, "hold")
+	setPos(r, 1, 6, 3, "hold")
+	r.loop(target(ann, protocol.OpKillRequest, 1))
+	var over protocol.GameOver
+	_ = json.Unmarshal(r.d.last(protocol.OpGameOver).data, &over)
+	if over.Winner != "saboteurs" || over.Reason != "parity" {
+		t.Fatalf("over = %+v", over)
+	}
+}
+
+func TestGhostsAndBodiesInSnapshots(t *testing.T) {
+	r := roomOf(t, 4)
+	skipGrace(r)
+	setPos(r, 0, 5, 3, "hold")
+	setPos(r, 1, 6, 3, "hold")
+	setPos(r, 2, 7, 3, "hold") // Cid stands right there: sees the body
+	setPos(r, 3, -20, 0, "deck")
+	r.loop(target(ann, protocol.OpKillRequest, 1))
+	r.loop()
+	entries := func(session string) [][]int64 {
+		snaps := snapshotsTo(r.d, session)
+		last := snaps[len(snaps)-1]
+		var out [][]int64
+		for i := 0; i < int(last[2]); i++ {
+			o := 3 + i*protocol.SnapshotEntryLen
+			out = append(out, last[o:o+protocol.SnapshotEntryLen])
+		}
+		return out
+	}
+	// Cid (alive) sees Bob's body but never Bob's ghost.
+	sawBody := false
+	for _, e := range entries("s3") {
+		if e[0] == 1 && e[5] == protocol.FlagGhost {
+			t.Fatal("a living player received a ghost")
+		}
+		sawBody = sawBody || (e[0] == 1 && e[5] == protocol.FlagBody)
+	}
+	if !sawBody {
+		t.Fatal("Cid does not see the body")
+	}
+	// Dan (far away on deck) gets neither.
+	for _, e := range entries("s4") {
+		if e[0] == 1 {
+			t.Fatalf("Dan received slot 1: %v", e)
+		}
+	}
+	// Bob (ghost) is flagged and sees everyone, including Dan far away.
+	got := map[int64]bool{}
+	for _, e := range entries("s2") {
+		if e[0] == 1 && e[5] == protocol.FlagGhost {
+			got[-1] = true
+		}
+		got[e[0]] = true
+	}
+	if !got[-1] || !got[3] {
+		t.Fatalf("ghost view = %v", got)
+	}
+}
+
+func TestReportVoteEjectAndRespawn(t *testing.T) {
+	r := roomOf(t, 4)
+	skipGrace(r)
+	setPos(r, 0, 5, 3, "hold")
+	setPos(r, 1, 6, 3, "hold")
+	setPos(r, 2, 7, 3, "hold")
+	r.loop(target(ann, protocol.OpKillRequest, 1))
+	// A ghost cannot report; Cid can.
+	r.loop(fakeData{bob, protocol.OpMeetingReport, []byte(`{"body":1}`)})
+	if r.d.last(protocol.OpMeetingState) != nil {
+		t.Fatal("ghost opened a meeting")
+	}
+	r.loop(fakeData{cid, protocol.OpMeetingReport, []byte(`{"body":1}`)})
+	m := lastMeeting(t, r.d)
+	if m.Phase != "summary" || m.Caller != 2 || m.Reason != "body" || m.Body != 1 || len(m.Dead) != 1 || m.Dead[0] != 1 {
+		t.Fatalf("meeting = %+v", m)
+	}
+	// Tasks are frozen during the meeting and nobody moves.
+	x0 := r.state.(*roomState).sim.Players[2].State.X
+	r.loop(fakeData{cid, protocol.OpInputMove, []byte("[1,100,0,0]")})
+	if r.state.(*roomState).sim.Players[2].State.X != x0 {
+		t.Fatal("moved during the meeting")
+	}
+	for i := 0; i < rules.SummaryTicks; i++ {
+		r.loop()
+	}
+	if lastMeeting(t, r.d).Phase != "voting" {
+		t.Fatal("no voting phase")
+	}
+	r.loop(target(bob, protocol.OpVoteCast, 0)) // ghost vote ignored
+	r.loop(target(cid, protocol.OpVoteCast, 0), target(dan, protocol.OpVoteCast, 0))
+	if m = lastMeeting(t, r.d); len(m.Voted) != 2 || bytes.Contains(r.d.last(protocol.OpMeetingState).data, []byte(`"target"`)) {
+		t.Fatalf("voted = %v", m.Voted)
+	}
+	r.loop(target(ann, protocol.OpVoteCast, 2)) // everyone alive voted: result now
+	m = lastMeeting(t, r.d)
+	if m.Phase != "result" || m.Result == nil || m.Result.Ejected != 0 || m.Result.Role != "saboteur" {
+		t.Fatalf("result = %+v %+v", m, m.Result)
+	}
+	for i := 0; i < rules.ResultTicks; i++ {
+		r.loop()
+	}
+	var over protocol.GameOver
+	g := r.d.last(protocol.OpGameOver)
+	if g == nil {
+		t.Fatal("no game over after ejecting the saboteur")
+	}
+	_ = json.Unmarshal(g.data, &over)
+	if over.Winner != "sailors" || over.Reason != "ejected" {
+		t.Fatalf("over = %+v", over)
+	}
+}
+
+func TestBellSkipVoteRespawns(t *testing.T) {
+	r := roomOf(t, 3)
+	st := movement.ShipLayout.FindStation("bell")
+	setPos(r, 1, st.Pos[0], st.Pos[1], st.Level)
+	setPos(r, 2, 5, 3, "hold")
+	r.loop(fakeData{bob, protocol.OpMeetingBell, []byte("{}")})
+	if m := lastMeeting(t, r.d); m.Reason != "bell" || m.Caller != 1 || m.Body != -1 {
+		t.Fatalf("meeting = %+v", m)
+	}
+	for i := 0; i < rules.SummaryTicks; i++ {
+		r.loop()
+	}
+	r.loop(target(ann, protocol.OpVoteCast, -1), target(bob, protocol.OpVoteCast, -1), target(cid, protocol.OpVoteCast, 0))
+	if m := lastMeeting(t, r.d); m.Result == nil || m.Result.Ejected != -1 || m.Result.Skip != 2 || m.Result.Role != "" {
+		t.Fatalf("result = %+v", m.Result)
+	}
+	for i := 0; i < rules.ResultTicks; i++ {
+		r.loop()
+	}
+	if m := lastMeeting(t, r.d); m.Phase != "ended" {
+		t.Fatalf("phase %s", m.Phase)
+	}
+	s := r.state.(*roomState)
+	sp := movement.ShipLayout.Spawns[2]
+	if s.sim.Players[2].State != (movement.State{X: sp[0], Z: sp[1], Level: "deck"}) {
+		t.Fatalf("Cid not respawned: %+v", s.sim.Players[2].State)
+	}
+	// One bell per player per match.
+	setPos(r, 1, st.Pos[0], st.Pos[1], st.Level)
+	r.loop(fakeData{bob, protocol.OpMeetingBell, []byte("{}")})
+	if s.meeting != nil {
+		t.Fatal("second bell accepted")
 	}
 }

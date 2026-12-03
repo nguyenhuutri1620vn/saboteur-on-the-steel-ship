@@ -3,6 +3,8 @@ import { el } from "./dom";
 
 const REASONS: Record<string, string> = {
   voyage: "The ship reached port.",
+  ejected: "Every saboteur was thrown overboard.",
+  parity: "The saboteurs now match the crew in number.",
 };
 
 export interface GameOverView {

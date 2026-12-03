@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   encodeInputMove,
+  encodeReport,
+  encodeTarget,
   encodeLook,
   parseGameError,
   parseGameOver,
   parseGameRole,
   parseGameStarted,
   parseLobbyState,
+  parseMeetingState,
   parseSnapshot,
   parseTaskEffect,
   parseTaskState,
@@ -61,17 +64,17 @@ describe("parseGameError", () => {
 describe("snapshot and input", () => {
   it("decodes the server's snapshot layout", () => {
     // Same bytes as TestEncodeSnapshot in server/protocol/protocol_test.go.
-    expect(parseSnapshot(enc("[7,3,2,0,-12000,2500,0,157,1,5,6,1,-314]"))).toEqual({
+    expect(parseSnapshot(enc("[7,3,2,0,-12000,2500,0,157,0,1,5,6,1,-314,2]"))).toEqual({
       tick: 7,
       ackSeq: 3,
       players: [
-        { slot: 0, xMm: -12000, zMm: 2500, level: 0, headingCrad: 157 },
-        { slot: 1, xMm: 5, zMm: 6, level: 1, headingCrad: -314 },
+        { slot: 0, xMm: -12000, zMm: 2500, level: 0, headingCrad: 157, flags: 0 },
+        { slot: 1, xMm: 5, zMm: 6, level: 1, headingCrad: -314, flags: 2 },
       ],
     });
   });
   it("rejects malformed snapshots", () => {
-    for (const bad of ["{}", "[1,2]", "[1,2,1,0,0]", "[1,2,1,0,0,0,0,0.5]", '[1,2,0,"x"]']) {
+    for (const bad of ["{}", "[1,2]", "[1,2,1,0,0]", "[1,2,1,0,0,0,0,0,0.5]", "[1,2,1,0,0,0,0,0]", '[1,2,0,"x"]']) {
       expect(parseSnapshot(enc(bad))).toBeNull();
     }
   });
@@ -119,5 +122,28 @@ describe("M5 payloads", () => {
     expect(parseGameOver(enc(over))).toEqual(over);
     expect(parseGameOver(enc({ ...over, winner: "nobody" }))).toBeNull();
     expect(parseGameOver(enc({ ...over, roles: [{ id: "u1", name: "Ann", role: "pirate" }] }))).toBeNull();
+  });
+});
+
+describe("M6 payloads", () => {
+  it("encodes kill, vote and report requests", () => {
+    expect(encodeTarget(3)).toBe('{"target":3}');
+    expect(encodeTarget(-1)).toBe('{"target":-1}');
+    expect(encodeReport(2)).toBe('{"body":2}');
+  });
+
+  it("parses MEETING_STATE with and without a result", () => {
+    const voting = { phase: "voting", endsInMs: 90000, caller: 2, reason: "body", body: 1, dead: [1], voted: [0, 2] };
+    expect(parseMeetingState(enc(voting))).toEqual(voting);
+    const result = {
+      ...voting,
+      phase: "result",
+      result: { ejected: 0, role: "saboteur", counts: [{ slot: 0, votes: 2 }], skip: 1 },
+    };
+    expect(parseMeetingState(enc(result))).toEqual(result);
+    const noRole = { ...voting, phase: "result", result: { ejected: -1, counts: [], skip: 3 } };
+    expect(parseMeetingState(enc(noRole))).toEqual(noRole);
+    expect(parseMeetingState(enc({ ...voting, phase: "party" }))).toBeNull();
+    expect(parseMeetingState(enc({ ...voting, dead: ["x"] }))).toBeNull();
   });
 });

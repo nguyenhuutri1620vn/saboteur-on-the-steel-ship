@@ -5,12 +5,15 @@ import {
   OpCode,
   Rpc,
   encodeInputMove,
+  encodeReport,
   encodeStation,
+  encodeTarget,
   parseGameError,
   parseGameOver,
   parseGameRole,
   parseGameStarted,
   parseLobbyState,
+  parseMeetingState,
   parseSnapshot,
   parseTaskEffect,
   parseTaskState,
@@ -21,6 +24,7 @@ import {
   type TaskState,
   type LobbyPlayer,
   type LobbyState,
+  type MeetingState,
   type Snapshot,
 } from "../shared/protocol";
 import type { Connection } from "./connection";
@@ -36,6 +40,9 @@ export interface RoomEvents {
   onVoyage?(percent: number): void;
   onTaskEffect?(station: string): void;
   onGameOver?(over: GameOver): void;
+  /** I was eliminated (private KILL_YOU): I am a ghost now. */
+  onKilled?(): void;
+  onMeeting?(state: MeetingState): void;
 }
 
 export type RoomResult = { ok: true; room: Room } | { ok: false; message: string };
@@ -62,6 +69,10 @@ export class Room {
   /** Latest private task list and voyage percent (kept so a late-mounted game view can catch up). */
   taskState: TaskState | null = null;
   voyage = 0;
+  /** I have been eliminated this match. */
+  ghost = false;
+  /** The meeting in progress, or null. */
+  meeting: MeetingState | null = null;
   private left = false;
 
   constructor(
@@ -92,6 +103,8 @@ export class Room {
         this.started = true;
         this.taskState = null;
         this.voyage = 0;
+        this.ghost = false;
+        this.meeting = null;
         this.events.onGameStarted?.();
         return;
       }
@@ -127,7 +140,20 @@ export class Room {
         this.started = false;
         this.role = null;
         this.taskState = null;
+        this.meeting = null;
         this.events.onGameOver?.(over);
+        return;
+      }
+      case OpCode.KILL_YOU: {
+        this.ghost = true;
+        this.events.onKilled?.();
+        return;
+      }
+      case OpCode.MEETING_STATE: {
+        const ms = parseMeetingState(d.data);
+        if (!ms) return console.warn("bad MEETING_STATE payload");
+        this.meeting = ms.phase === "ended" ? null : ms;
+        this.events.onMeeting?.(ms);
         return;
       }
       case OpCode.STATE_SNAPSHOT: {
@@ -162,6 +188,23 @@ export class Room {
 
   sendTaskComplete(station: string): void {
     this.send(OpCode.TASK_COMPLETE, encodeStation(station));
+  }
+
+  sendKill(slot: number): void {
+    this.send(OpCode.KILL_REQUEST, encodeTarget(slot));
+  }
+
+  sendReport(bodySlot: number): void {
+    this.send(OpCode.MEETING_REPORT, encodeReport(bodySlot));
+  }
+
+  sendBell(): void {
+    this.send(OpCode.MEETING_BELL, "{}");
+  }
+
+  /** Vote for a slot, or SKIP_VOTE (-1). */
+  sendVote(slot: number): void {
+    this.send(OpCode.VOTE_CAST, encodeTarget(slot));
   }
 
   private send(op: number, body: string): void {
