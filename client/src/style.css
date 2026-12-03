@@ -312,3 +312,71 @@ canvas { display: block; width: 100%; height: 100%; }
 .vote-option:disabled, .vote-skip:disabled { opacity: 0.75; }
 .vote-mark { color: var(--teal); font-size: 13px; }
 .meeting-result { margin: 0; text-align: center; font-weight: 600; color: var(--brass); min-height: 1.2em; }
+
+/* --- Sabotages (M7) --- */
+.hud-sabotage {
+  pointer-events: auto;
+  position: absolute;
+  right: calc(122px + env(safe-area-inset-right));
+  bottom: calc(104px + env(safe-area-inset-bottom));
+  min-width: 76px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 2px solid #d64545;
+  background: rgba(60, 16, 16, 0.9);
+  color: #ffd9d9;
+  font: 600 13px system-ui, sans-serif;
+}
+.hud-sabotage:disabled { opacity: 0.35; }
+.sabotage-menu {
+  pointer-events: auto;
+  position: absolute;
+  right: calc(122px + env(safe-area-inset-right));
+  bottom: calc(152px + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 2px solid #d64545;
+  background: rgba(20, 10, 10, 0.95);
+}
+.sabotage-menu button {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid #7a3030;
+  background: #2a1212;
+  color: #ffd9d9;
+  font: 600 14px system-ui, sans-serif;
+}
+.sabotage-menu button:disabled { opacity: 0.4; }
+.hud-alert {
+  position: absolute;
+  left: 50%;
+  top: calc(54px + env(safe-area-inset-top));
+  transform: translateX(-50%);
+  max-width: min(70vw, 460px);
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 2px solid var(--brass);
+  background: rgba(16, 24, 28, 0.9);
+  color: var(--text);
+  font-weight: 600;
+  font-size: 14px;
+  text-align: center;
+}
+.hud-alert[data-critical="1"] { border-color: #d64545; color: #ffd9d9; animation: alert-pulse 0.8s ease-in-out infinite alternate; }
+@keyframes alert-pulse { from { background: rgba(60, 16, 16, 0.92); } to { background: rgba(110, 24, 24, 0.92); } }
+.mg-breakers { display: flex; gap: 8px; justify-content: center; }
+.mg-breaker {
+  width: 52px;
+  height: 72px;
+  border-radius: 8px;
+  border: 2px solid #50626a;
+  background: #2a1414;
+  color: #e07a5f;
+  font: 700 13px system-ui, sans-serif;
+}
+.mg-breaker[data-on="1"] { background: #1f4a4a; color: #bfe8e8; border-color: var(--teal); }

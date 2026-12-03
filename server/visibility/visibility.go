@@ -28,6 +28,12 @@ type Observer struct {
 // CanSee reports whether viewer may see target: same space AND clear line of sight AND
 // (inside the bubble OR inside the cone and range for that space).
 func CanSee(viewer, target Observer, layout *movement.Layout) bool {
+	return CanSeeRange(viewer, target, layout, InteriorRange)
+}
+
+// CanSeeRange is CanSee with a different interior range (power cut, R6). The deck
+// range and the bubble are unchanged.
+func CanSeeRange(viewer, target Observer, layout *movement.Layout, interiorRange float64) bool {
 	if viewer.Level != target.Level {
 		return false
 	}
@@ -39,7 +45,7 @@ func CanSee(viewer, target Observer, layout *movement.Layout) bool {
 	dz := target.Z - viewer.Z
 	dist := math.Hypot(dx, dz)
 	if dist > BubbleRadius {
-		limit := InteriorRange
+		limit := interiorRange
 		if space == "deck" {
 			limit = DeckRange
 		}

@@ -42,6 +42,7 @@ const TITLES: Record<string, string> = {
   "crate-c": "Cargo: match the crate code",
   "ammo-store": "Ammo store",
   "bow-turret": "Bow turret",
+  breakers: "Electrical panel: reset the breakers",
 };
 
 /**
@@ -67,7 +68,24 @@ export function mountMiniGame(root: HTMLElement, station: string, cb: MiniGameCa
   };
   const timers: number[] = [];
 
-  switch (taskForStation(station)?.id) {
+  switch (station === "breakers" ? "S03" : taskForStation(station)?.id) {
+    case "S03": {
+      // Five tripped breakers: flip each one back on.
+      const row = el("div", { className: "mg-breakers" });
+      let off = 5;
+      for (let i = 0; i < 5; i++) {
+        const sw = el("button", { type: "button", className: "mg-breaker", textContent: "OFF" });
+        sw.addEventListener("click", () => {
+          if (sw.dataset.on) return;
+          sw.dataset.on = "1";
+          sw.textContent = "ON";
+          if (--off === 0) solve();
+        });
+        row.append(sw);
+      }
+      body.append(row);
+      break;
+    }
     case "T01": {
       // Four reefs appear one at a time on the sea; tap each.
       const sea = el("div", { className: "mg-sea" });

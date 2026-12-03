@@ -983,3 +983,155 @@ func TestBellSkipVoteRespawns(t *testing.T) {
 		t.Fatal("second bell accepted")
 	}
 }
+
+// --- sabotages (M7) ---
+
+func sabotageMsg(p fakePresence, kind string) fakeData {
+	return fakeData{p, protocol.OpSabotageStart, []byte(`{"kind":"` + kind + `"}`)}
+}
+
+func valveMsg(p fakePresence, station string, hold bool) fakeData {
+	return fakeData{p, protocol.OpSabotageHold, []byte(fmt.Sprintf(`{"station":%q,"hold":%v}`, station, hold))}
+}
+
+func lastSabotage(t *testing.T, d *fakeDispatcher) protocol.SabotageState {
+	t.Helper()
+	s := d.last(protocol.OpStateSabotage)
+	if s == nil || s.to != nil {
+		t.Fatal("STATE_SABOTAGE missing or not broadcast")
+	}
+	var st protocol.SabotageState
+	_ = json.Unmarshal(s.data, &st)
+	return st
+}
+
+func skipSabotageGrace(r *room) {
+	r.state.(*roomState).sabotage.NextTick = 0
+}
+
+func atStation(r *room, slot int, station string) {
+	st := movement.ShipLayout.FindStation(station)
+	setPos(r, slot, st.Pos[0], st.Pos[1], st.Level)
+}
+
+func TestPowerCutLimitsSailorVisionAndBreakersFixIt(t *testing.T) {
+	r := roomOf(t, 3)
+	r.loop(sabotageMsg(ann, "S03"))
+	if r.d.last(protocol.OpStateSabotage) != nil {
+		t.Fatal("sabotage during the start grace")
+	}
+	r.loop(sabotageMsg(bob, "S03"))
+	skipSabotageGrace(r)
+	r.loop(sabotageMsg(bob, "S03")) // sailors cannot
+	if r.d.last(protocol.OpStateSabotage) != nil {
+		t.Fatal("sailor sabotaged")
+	}
+	// Bob looks at Cid 5 m ahead in the hold; Ann looks at Cid from 5 m too.
+	setPos(r, 1, 0, 3, "hold")
+	setPos(r, 2, 5, 3, "hold")
+	setPos(r, 0, 10, 3, "hold")
+	r.state.(*roomState).sim.Players[0].Look = math.Pi
+	r.loop(sabotageMsg(ann, "S03"))
+	if !lastSabotage(t, r.d).PowerCut {
+		t.Fatal("power cut not active")
+	}
+	r.loop()
+	has := func(session string, slot int64) bool {
+		snaps := snapshotsTo(r.d, session)
+		last := snaps[len(snaps)-1]
+		for i := 0; i < int(last[2]); i++ {
+			if last[3+i*protocol.SnapshotEntryLen] == slot {
+				return true
+			}
+		}
+		return false
+	}
+	if has("s2", 2) {
+		t.Fatal("sailor sees 5 m in the dark")
+	}
+	if !has("s1", 2) {
+		t.Fatal("saboteur should see 5 m in the dark (7 m)")
+	}
+	// Fix at the breakers.
+	atStation(r, 1, "breakers")
+	r.loop(stationMsg(bob, protocol.OpSabotageFix, "breakers"))
+	if lastSabotage(t, r.d).PowerCut {
+		t.Fatal("breakers did not fix the power cut")
+	}
+}
+
+func TestBoilerFixedByTwoHolders(t *testing.T) {
+	r := roomOf(t, 3)
+	skipSabotageGrace(r)
+	r.loop(sabotageMsg(ann, "S01"))
+	st := lastSabotage(t, r.d)
+	if st.Boiler == nil || st.Boiler.EndsInMs != 45000 {
+		t.Fatalf("boiler = %+v", st.Boiler)
+	}
+	// The bell is blocked during a critical sabotage.
+	atStation(r, 2, "bell")
+	r.loop(fakeData{cid, protocol.OpMeetingBell, []byte("{}")})
+	if r.state.(*roomState).meeting != nil {
+		t.Fatal("bell rang during the boiler")
+	}
+	// Too far: ignored.
+	r.loop(valveMsg(bob, "valve-a", true))
+	if len(lastSabotage(t, r.d).Boiler.Held) != 0 {
+		t.Fatal("held from afar")
+	}
+	atStation(r, 1, "valve-a")
+	atStation(r, 2, "valve-b")
+	r.loop(valveMsg(bob, "valve-a", true), valveMsg(cid, "valve-b", true))
+	if h := lastSabotage(t, r.d).Boiler.Held; len(h) != 2 {
+		t.Fatalf("held = %v", h)
+	}
+	for i := 0; i < rules.ValveHoldTicks; i++ {
+		r.loop()
+	}
+	if lastSabotage(t, r.d).Boiler != nil {
+		t.Fatal("boiler not fixed")
+	}
+	if r.d.last(protocol.OpGameOver) != nil {
+		t.Fatal("game ended")
+	}
+}
+
+func TestWalkingAwayReleasesValveAndBoilerExplodes(t *testing.T) {
+	r := roomOf(t, 3)
+	skipSabotageGrace(r)
+	r.loop(sabotageMsg(ann, "S01"))
+	atStation(r, 1, "valve-a")
+	r.loop(valveMsg(bob, "valve-a", true))
+	setPos(r, 1, 5, 3, "hold")
+	r.loop()
+	if h := lastSabotage(t, r.d).Boiler.Held; len(h) != 0 {
+		t.Fatalf("still held after walking away: %v", h)
+	}
+	for i := 0; i < rules.BoilerTicks; i++ {
+		r.loop()
+	}
+	var over protocol.GameOver
+	g := r.d.last(protocol.OpGameOver)
+	if g == nil {
+		t.Fatal("boiler did not explode")
+	}
+	_ = json.Unmarshal(g.data, &over)
+	if over.Winner != "saboteurs" || over.Reason != "boiler" {
+		t.Fatalf("over = %+v", over)
+	}
+}
+
+func TestMeetingStopsSabotages(t *testing.T) {
+	r := roomOf(t, 4)
+	skipSabotageGrace(r)
+	skipGrace(r)
+	r.loop(sabotageMsg(ann, "S03"))
+	setPos(r, 0, 5, 3, "hold")
+	setPos(r, 1, 6, 3, "hold")
+	setPos(r, 2, 7, 3, "hold")
+	r.loop(target(ann, protocol.OpKillRequest, 1))
+	r.loop(fakeData{cid, protocol.OpMeetingReport, []byte(`{"body":1}`)})
+	if lastSabotage(t, r.d).PowerCut {
+		t.Fatal("power cut survived the meeting")
+	}
+}

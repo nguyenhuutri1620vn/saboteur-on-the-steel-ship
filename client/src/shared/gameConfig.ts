@@ -16,6 +16,11 @@ export const GameConfig = {
   killGraceMs: 15_000,
   /** Inputs the saboteur stands still for after an elimination (~1 s). */
   killFreezeInputs: 20,
+  /** Sabotages (mirror server/rules/sabotage.go, R6, R7). */
+  sabotageCooldownMs: 30_000,
+  sabotageGraceMs: 15_000,
+  powerCutRangeSailor: 3.5,
+  powerCutRangeSaboteur: 7,
   /** Report a body within this distance (mirror rules.ReportRange). */
   reportRange: 3,
 } as const;

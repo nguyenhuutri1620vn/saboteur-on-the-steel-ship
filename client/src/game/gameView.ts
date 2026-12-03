@@ -12,10 +12,11 @@ import { createShipEffects } from "../render/effects";
 import { createNameTag } from "../render/nameTag";
 import { createShipView } from "../render/shipView";
 import { GameConfig } from "../shared/gameConfig";
-import { encodeLook, type Role, type TaskState } from "../shared/protocol";
+import { encodeLook, type Role, type SabotageKind, type SabotageState, type TaskState } from "../shared/protocol";
+import { mountMiniGame, type MiniGame } from "../tasks/miniGames";
 import { createTaskController, type TaskLink } from "../tasks/taskController";
 import { el } from "../ui/dom";
-import { bellAvailable, killTarget, reportTarget } from "./actions";
+import { bellAvailable, fixStationAt, fixStations, killTarget, reportTarget } from "./actions";
 import type { GameDriver } from "./driver";
 
 export const SPACE_NAMES: Record<SpaceId, string> = {
@@ -42,6 +43,8 @@ export interface GameHandle {
   setGhost(): void;
   /** A meeting is running (everyone holds still) or ended (fresh 15 s grace). */
   setMeeting(active: boolean): void;
+  /** Active sabotages (STATE_SABOTAGE). */
+  setSabotage(state: SabotageState): void;
   /** Same as tapping Leave: dispose and call onExit. */
   exit(): void;
   dispose(): void;
@@ -52,6 +55,9 @@ export interface GameLink extends TaskLink {
   kill(slot: number): void;
   report(bodySlot: number): void;
   bell(): void;
+  sabotage(kind: SabotageKind): void;
+  fix(station: string): void;
+  valve(station: string, hold: boolean): void;
 }
 
 /** Sandbox: no server, so finished visual tasks play their effect locally. */
@@ -65,6 +71,9 @@ function sandboxLink(play: (station: string) => void): GameLink {
     kill() {},
     report() {},
     bell() {},
+    sabotage() {},
+    fix() {},
+    valve() {},
   };
 }
 
@@ -100,6 +109,35 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   let freezeInputs = 0;
   let killReadyAt = performance.now() + GameConfig.killGraceMs;
   let killSlot: number | null = null;
+  let boilerEndsAt = 0;
+  // Sabotage menu (saboteurs only, next to the red button).
+  let sabotage: SabotageState = { powerCut: false, boiler: null };
+  let sabotageReadyAt = performance.now() + GameConfig.sabotageGraceMs;
+  let holdingValve: string | null = null;
+  let fixGame: MiniGame | null = null;
+  const closeFixGame = () => {
+    fixGame?.dispose();
+    fixGame = null;
+  };
+  const sabButton = el("button", { type: "button", className: "hud-sabotage", textContent: "Sabotage" });
+  const sabMenu = el("div", { className: "sabotage-menu", hidden: true });
+  const sabOptions: [SabotageKind, string][] = [
+    ["S03", "Power cut"],
+    ["S01", "Boiler explosion"],
+  ];
+  for (const [kind, label] of sabOptions) {
+    const b = el("button", { type: "button", textContent: label });
+    b.dataset.kind = kind;
+    b.addEventListener("click", () => {
+      link.sabotage(kind);
+      sabMenu.hidden = true;
+    });
+    sabMenu.append(b);
+  }
+  sabButton.addEventListener("click", () => {
+    sabMenu.hidden = !sabMenu.hidden;
+  });
+  const alert = el("div", { className: "hud-alert", hidden: true });
   killButton.addEventListener("click", () => {
     if (killSlot === null) return;
     link.kill(killSlot);
@@ -110,6 +148,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   hud.append(
     el("div", { className: "hud-top-left" }, spaceLabel, tasks.list, fpsLabel, netLabel),
     voyage,
+    alert,
     exit,
     banner,
     tasks.action,
@@ -123,7 +162,9 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 400);
   const sun = new THREE.DirectionalLight(0xffe2b8, 1.6);
   sun.position.set(20, 40, 10);
-  scene.add(sun, new THREE.HemisphereLight(0xcfe6f0, 0x3a2e24, 1.2));
+  const hemi = new THREE.HemisphereLight(0xcfe6f0, 0x3a2e24, 1.2);
+  scene.add(sun, hemi);
+  const fog = scene.fog;
 
   const ship = createShipView(layout);
   scene.add(ship.group, effects.group);
@@ -201,8 +242,44 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     const bodiesNow = driver.bodies();
     const ctx = { me: view, ghost, saboteur, others, bodies: bodiesNow, bellUsed, meeting };
     const bodyToReport = reportTarget(ctx);
+    const fixAt = fixStationAt(ctx, sabotage, layout);
+    if (holdingValve && fixAt !== holdingValve) holdingValve = null; // walked away: the server lets go too
+    if (fixGame && fixAt !== "breakers") closeFixGame();
     if (bodyToReport) tasks.setOverride({ label: "Report", run: () => link.report(bodyToReport.slot) });
-    else if (bellAvailable(ctx, layout)) {
+    else if (fixAt === "breakers") {
+      tasks.setOverride({
+        label: "Reset breakers",
+        run: () => {
+          if (fixGame) return;
+          fixGame = mountMiniGame(panelRoot, "breakers", {
+            solved: () => {
+              link.fix("breakers");
+              closeFixGame();
+            },
+            cancel: closeFixGame,
+          });
+        },
+      });
+    } else if (fixAt) {
+      const valve = fixAt;
+      tasks.setOverride(
+        holdingValve === valve
+          ? {
+              label: "Let go",
+              run: () => {
+                holdingValve = null;
+                link.valve(valve, false);
+              },
+            }
+          : {
+              label: "Hold valve",
+              run: () => {
+                holdingValve = valve;
+                link.valve(valve, true);
+              },
+            },
+      );
+    } else if (bellAvailable(ctx, layout)) {
       tasks.setOverride({
         label: "Ring bell",
         run: () => {
@@ -217,10 +294,21 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
       const wait = Math.ceil((killReadyAt - nowMs) / 1000);
       killButton.disabled = killSlot === null || wait > 0 || ghost;
       killButton.textContent = wait > 0 ? `Eliminate ${wait}` : "Eliminate";
+      const sabWait = Math.ceil((sabotageReadyAt - nowMs) / 1000);
+      sabButton.disabled = ghost || meeting || sabWait > 0;
+      sabButton.textContent = sabWait > 0 ? `Sabotage ${sabWait}` : "Sabotage";
+      if (sabButton.disabled) sabMenu.hidden = true;
+      for (const b of sabMenu.querySelectorAll("button")) {
+        b.disabled = b.dataset.kind === "S03" ? sabotage.powerCut : sabotage.boiler !== null;
+      }
+    }
+    if (sabotage.boiler) {
+      const s = Math.max(0, Math.ceil((boilerEndsAt - nowMs) / 1000));
+      alert.textContent = `Boiler pressure critical! ${s} s · hold both valves (${sabotage.boiler.held.length}/2)`;
     }
     // Dev builds only: expose the position for end-to-end tests.
     if (import.meta.env.DEV) container.dataset.pos = `${view.x.toFixed(2)},${view.z.toFixed(2)},${view.level}`;
-    effects.setMarkers(tasks.doableStations());
+    effects.setMarkers([...tasks.doableStations(), ...(ghost ? [] : fixStations(sabotage))]);
     effects.update(Math.min(dt, 0.1), nowMs);
 
     // Other players. Only the same level is drawn (the deck plate hides the other anyway).
@@ -268,6 +356,15 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     camera.lookAt(head);
 
     const space = spaceAt(layout, view.level, view.x, view.z);
+    // Power cut (R6): the interior goes dark; saboteurs see a little further.
+    const dark = sabotage.powerCut && space !== null && space !== "deck" && !ghost;
+    if (fog instanceof THREE.Fog) {
+      fog.near = dark ? 0.5 : 40;
+      fog.far = dark ? (saboteur ? GameConfig.powerCutRangeSaboteur : GameConfig.powerCutRangeSailor) + 1.5 : 160;
+      fog.color.setHex(dark ? 0x050708 : 0x87a7b3);
+    }
+    sun.intensity = dark ? 0.1 : 1.6;
+    hemi.intensity = dark ? 0.35 : 1.2;
     if (space && space !== lastSpace) {
       lastSpace = space;
       spaceLabel.textContent = SPACE_NAMES[space];
@@ -296,6 +393,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     for (const mesh of bodies.values()) mesh.dispose();
     bodies.clear();
     tasks.dispose();
+    closeFixGame();
     effects.dispose();
     ship.dispose();
     me.dispose();
@@ -321,19 +419,45 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     playEffect: (s) => effects.play(s),
     setRole(role) {
       saboteur = role === "saboteur";
-      if (saboteur && !killButton.isConnected) hud.append(killButton);
-      if (!saboteur) killButton.remove();
+      if (saboteur && !killButton.isConnected) hud.append(killButton, sabButton, sabMenu);
+      if (!saboteur) {
+        killButton.remove();
+        sabButton.remove();
+        sabMenu.remove();
+      }
     },
     setGhost() {
       ghost = true;
       me.setGhost(true);
       killButton.remove();
+      sabButton.remove();
+      sabMenu.remove();
+      closeFixGame();
       tasks.closePanel();
     },
     setMeeting(active) {
-      if (active) tasks.closePanel();
-      if (meeting && !active) killReadyAt = performance.now() + GameConfig.killGraceMs;
+      if (active) {
+        tasks.closePanel();
+        closeFixGame();
+        holdingValve = null;
+      }
+      if (meeting && !active) {
+        killReadyAt = performance.now() + GameConfig.killGraceMs;
+        sabotageReadyAt = performance.now() + GameConfig.sabotageGraceMs;
+      }
       meeting = active;
+    },
+    setSabotage(next) {
+      // A new sabotage restarts the saboteur team's shared cooldown (R7).
+      if ((next.powerCut && !sabotage.powerCut) || (next.boiler && !sabotage.boiler)) {
+        sabotageReadyAt = performance.now() + GameConfig.sabotageCooldownMs;
+      }
+      if (next.boiler) boilerEndsAt = performance.now() + next.boiler.endsInMs;
+      if (!next.boiler) holdingValve = null;
+      sabotage = next;
+      alert.hidden = !next.boiler && !next.powerCut;
+      alert.dataset.critical = next.boiler ? "1" : "";
+      if (!next.boiler && next.powerCut) alert.textContent = "Power cut! Reset the breakers in the cargo hold.";
     },
     exit: leave,
     dispose,

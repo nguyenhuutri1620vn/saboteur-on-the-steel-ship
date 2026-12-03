@@ -50,6 +50,7 @@ type roomState struct {
 	freeze    map[string]int   // inputs left to hold still after an elimination
 	bellsUsed map[string]int
 	meeting   *rules.Meeting
+	sabotage  rules.Sabotages
 }
 
 // body lies where a player was eliminated until the next meeting (R4).
@@ -178,6 +179,7 @@ func (h *handler) MatchJoin(_ context.Context, logger runtime.Logger, _ *sql.DB,
 			if s.meeting != nil {
 				sendJSON(logger, dispatcher, protocol.OpMeetingState, meetingPayload(s), []runtime.Presence{p})
 			}
+			sendJSON(logger, dispatcher, protocol.OpStateSabotage, sabotagePayload(s), []runtime.Presence{p})
 		}
 	}
 	broadcastLobby(logger, dispatcher, s)
@@ -222,6 +224,8 @@ func (h *handler) MatchLoop(ctx context.Context, logger runtime.Logger, _ *sql.D
 	}
 	if s.started() && s.meeting != nil {
 		advanceMeeting(logger, dispatcher, s)
+	} else if s.started() {
+		advanceSabotage(logger, dispatcher, s)
 	}
 	if s.started() {
 		sendSnapshots(logger, dispatcher, s)
@@ -267,6 +271,7 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 		s.freeze = map[string]int{}
 		s.bellsUsed = map[string]int{}
 		s.meeting = nil
+		s.sabotage = rules.NewSabotages(s.sim.Tick)
 		for _, p := range s.lobby.Players {
 			s.nextKill[p.UserID] = s.sim.Tick + rules.KillGraceTicks
 		}
@@ -322,6 +327,10 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 	case protocol.OpVoteCast:
 		if s.started() {
 			handleVote(logger, dispatcher, s, sender, m.GetData())
+		}
+	case protocol.OpSabotageStart, protocol.OpSabotageFix, protocol.OpSabotageHold:
+		if s.started() {
+			handleSabotage(logger, dispatcher, s, sender, m.GetOpCode(), m.GetData())
 		}
 	default:
 		logger.Debug("dropping unknown opcode %d from %s", m.GetOpCode(), sender.GetUserId())
@@ -439,6 +448,7 @@ func endGame(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomS
 	s.tasks = nil
 	s.voyage = 0
 	s.dead, s.bodies, s.nextKill, s.freeze, s.bellsUsed, s.meeting = nil, nil, nil, nil, nil, nil
+	s.sabotage = rules.Sabotages{}
 	_ = dispatcher.MatchLabelUpdate(label(s.lobby))
 	broadcastLobby(logger, dispatcher, s)
 }
@@ -533,6 +543,8 @@ func sendSnapshots(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s 
 		}
 		viewer := observer(p)
 		ghostView := s.dead[p.UserID] // ghosts see everyone; the living never see ghosts (R3)
+		// Power cut (R6): shorter interior range, saboteurs see further.
+		interior := rules.InteriorRange(s.sabotage, s.roles[p.UserID], visibility.InteriorRange)
 		entries = appendEntry(entries[:0], p.Slot, p.State, ghostFlag(s, p.UserID))
 		for _, o := range s.sim.Players {
 			if o.UserID == p.UserID {
@@ -542,13 +554,13 @@ func sendSnapshots(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s 
 				if ghostView {
 					entries = appendEntry(entries, o.Slot, o.State, protocol.FlagGhost)
 				}
-			} else if ghostView || visibility.CanSee(viewer, observer(o), movement.ShipLayout) {
+			} else if ghostView || visibility.CanSeeRange(viewer, observer(o), movement.ShipLayout, interior) {
 				entries = appendEntry(entries, o.Slot, o.State, 0)
 			}
 		}
 		for _, b := range s.bodies {
 			bo := visibility.Observer{X: b.x, Z: b.z, Level: b.level}
-			if ghostView || visibility.CanSee(viewer, bo, movement.ShipLayout) {
+			if ghostView || visibility.CanSeeRange(viewer, bo, movement.ShipLayout, interior) {
 				entries = appendEntry(entries, b.slot, movement.State{X: b.x, Z: b.z, Level: b.level}, protocol.FlagBody)
 			}
 		}

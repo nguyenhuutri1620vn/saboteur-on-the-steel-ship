@@ -35,3 +35,9 @@ func TestCrewConditions(t *testing.T) {
 		}
 	}
 }
+
+func TestBoilerExplosionWins(t *testing.T) {
+	if got, ok := CheckWin(WinState{BoilerExploded: true, VoyagePercent: 50}); !ok || got != (GameOver{WinnerSaboteurs, ReasonBoiler}) {
+		t.Fatalf("got %+v %v", got, ok)
+	}
+}

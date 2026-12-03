@@ -6,14 +6,17 @@ import {
   Rpc,
   encodeInputMove,
   encodeReport,
+  encodeSabotage,
   encodeStation,
   encodeTarget,
+  encodeValve,
   parseGameError,
   parseGameOver,
   parseGameRole,
   parseGameStarted,
   parseLobbyState,
   parseMeetingState,
+  parseSabotageState,
   parseSnapshot,
   parseTaskEffect,
   parseTaskState,
@@ -25,6 +28,8 @@ import {
   type LobbyPlayer,
   type LobbyState,
   type MeetingState,
+  type SabotageKind,
+  type SabotageState,
   type Snapshot,
 } from "../shared/protocol";
 import type { Connection } from "./connection";
@@ -43,6 +48,7 @@ export interface RoomEvents {
   /** I was eliminated (private KILL_YOU): I am a ghost now. */
   onKilled?(): void;
   onMeeting?(state: MeetingState): void;
+  onSabotage?(state: SabotageState): void;
 }
 
 export type RoomResult = { ok: true; room: Room } | { ok: false; message: string };
@@ -73,6 +79,7 @@ export class Room {
   ghost = false;
   /** The meeting in progress, or null. */
   meeting: MeetingState | null = null;
+  sabotage: SabotageState = { powerCut: false, boiler: null };
   private left = false;
 
   constructor(
@@ -105,6 +112,7 @@ export class Room {
         this.voyage = 0;
         this.ghost = false;
         this.meeting = null;
+        this.sabotage = { powerCut: false, boiler: null };
         this.events.onGameStarted?.();
         return;
       }
@@ -156,6 +164,13 @@ export class Room {
         this.events.onMeeting?.(ms);
         return;
       }
+      case OpCode.STATE_SABOTAGE: {
+        const st = parseSabotageState(d.data);
+        if (!st) return console.warn("bad STATE_SABOTAGE payload");
+        this.sabotage = st;
+        this.events.onSabotage?.(st);
+        return;
+      }
       case OpCode.STATE_SNAPSHOT: {
         const snap = parseSnapshot(d.data);
         if (snap) this.events.onSnapshot?.(snap);
@@ -205,6 +220,20 @@ export class Room {
   /** Vote for a slot, or SKIP_VOTE (-1). */
   sendVote(slot: number): void {
     this.send(OpCode.VOTE_CAST, encodeTarget(slot));
+  }
+
+  sendSabotage(kind: SabotageKind): void {
+    this.send(OpCode.SABOTAGE_START, encodeSabotage(kind));
+  }
+
+  /** Finished the breakers mini-game (S03). */
+  sendFix(station: string): void {
+    this.send(OpCode.SABOTAGE_FIX, encodeStation(station));
+  }
+
+  /** Grab or let go of a valve (S01). */
+  sendValve(station: string, hold: boolean): void {
+    this.send(OpCode.SABOTAGE_HOLD, encodeValve(station, hold));
   }
 
   private send(op: number, body: string): void {

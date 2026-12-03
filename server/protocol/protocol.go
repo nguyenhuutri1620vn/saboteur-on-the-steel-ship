@@ -17,9 +17,13 @@ const (
 	OpMeetingReport int64 = 30  // client→server: {"body": slot} report a body
 	OpMeetingBell   int64 = 31  // client→server: {} ring the alarm bell
 	OpVoteCast      int64 = 40  // client→server: {"target": slot | -1 for skip}
+	OpSabotageStart int64 = 50  // client→server: {"kind": "S01" | "S03"} (saboteurs)
+	OpSabotageFix   int64 = 51  // client→server: {"station"} finished a fix mini-game (breakers)
+	OpSabotageHold  int64 = 52  // client→server: {"station", "hold": bool} grab or let go of a valve
 	OpStateLobby    int64 = 100 // full lobby snapshot, to everyone
 	OpStateSnapshot int64 = 101 // per recipient: [tick, ackSeq, n, (slot, x_mm, z_mm, level, heading_crad, flags)*n]
 	OpStateVoyage   int64 = 102 // to everyone: {"percent"}
+	OpStateSabotage int64 = 103 // to everyone: active sabotages
 	OpTaskState     int64 = 110 // private: this player's task list
 	OpTaskEffect    int64 = 111 // to everyone: {"station"} a visual task was completed by a sailor
 	OpKillYou       int64 = 120 // private, to the victim only: {} you were eliminated
@@ -221,4 +225,27 @@ type MeetingState struct {
 	Dead     []int          `json:"dead"`
 	Voted    []int          `json:"voted"`
 	Result   *MeetingResult `json:"result,omitempty"`
+}
+
+// SabotageRequest is the SABOTAGE_START payload.
+type SabotageRequest struct {
+	Kind string `json:"kind"`
+}
+
+// ValveRequest is the SABOTAGE_HOLD payload.
+type ValveRequest struct {
+	Station string `json:"station"`
+	Hold    bool   `json:"hold"`
+}
+
+// BoilerState is the running S01 countdown and which valves are held.
+type BoilerState struct {
+	EndsInMs int64    `json:"endsInMs"`
+	Held     []string `json:"held"`
+}
+
+// SabotageState is the STATE_SABOTAGE payload. Boiler is null when not active.
+type SabotageState struct {
+	PowerCut bool         `json:"powerCut"`
+	Boiler   *BoilerState `json:"boiler"`
 }

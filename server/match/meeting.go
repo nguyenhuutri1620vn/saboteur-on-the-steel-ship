@@ -87,7 +87,7 @@ func handleMeetingCall(logger runtime.Logger, dispatcher runtime.MatchDispatcher
 		return
 	}
 	if op == protocol.OpMeetingBell {
-		if s.bellsUsed[uid] >= rules.BellsPerPlayer || !nearStation(s, uid, "bell") {
+		if s.bellsUsed[uid] >= rules.BellsPerPlayer || s.sabotage.CriticalActive() || !nearStation(s, uid, "bell") {
 			logger.Debug("bell from %s rejected", uid)
 			return
 		}
@@ -117,6 +117,12 @@ func handleMeetingCall(logger runtime.Logger, dispatcher runtime.MatchDispatcher
 func startMeeting(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState, callerSlot int, reason string, bodySlot int) {
 	m := rules.NewMeeting(callerSlot, reason, bodySlot, s.sim.Tick)
 	s.meeting = &m
+	// All active sabotages stop (§9).
+	hadSabotage := s.sabotage.PowerCut || s.sabotage.Boiler
+	s.sabotage = rules.StopAll(s.sabotage, s.sim.Tick)
+	if hadSabotage {
+		broadcastJSON(logger, dispatcher, protocol.OpStateSabotage, sabotagePayload(s))
+	}
 	for id, pt := range s.tasks {
 		s.tasks[id] = rules.CancelTask(pt)
 	}
@@ -178,6 +184,7 @@ func advanceMeeting(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s
 		for id := range s.nextKill {
 			s.nextKill[id] = s.sim.Tick + rules.KillGraceTicks
 		}
+		s.sabotage = rules.NewSabotages(s.sim.Tick) // 15 s with no sabotage (R7)
 		broadcastJSON(logger, dispatcher, protocol.OpMeetingState, meetingPayload(s))
 	}
 }

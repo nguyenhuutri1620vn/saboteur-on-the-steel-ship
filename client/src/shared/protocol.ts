@@ -12,9 +12,13 @@ export const OpCode = {
   MEETING_REPORT: 30,
   MEETING_BELL: 31,
   VOTE_CAST: 40,
+  SABOTAGE_START: 50,
+  SABOTAGE_FIX: 51,
+  SABOTAGE_HOLD: 52,
   STATE_LOBBY: 100,
   STATE_SNAPSHOT: 101,
   STATE_VOYAGE: 102,
+  STATE_SABOTAGE: 103,
   TASK_STATE: 110,
   TASK_EFFECT: 111,
   KILL_YOU: 120,
@@ -324,4 +328,31 @@ export function parseMeetingState(bytes: Uint8Array): MeetingState | null {
     ms.result = { ejected: result.ejected, counts, skip: result.skip, ...(role ? { role } : {}) };
   }
   return ms;
+}
+
+export type SabotageKind = "S01" | "S03";
+
+/** SABOTAGE_START payload. */
+export function encodeSabotage(kind: SabotageKind): string {
+  return JSON.stringify({ kind });
+}
+
+/** SABOTAGE_HOLD payload. */
+export function encodeValve(station: string, hold: boolean): string {
+  return JSON.stringify({ station, hold });
+}
+
+/** STATE_SABOTAGE payload: boiler is null unless S01 is counting down. */
+export interface SabotageState {
+  powerCut: boolean;
+  boiler: { endsInMs: number; held: string[] } | null;
+}
+
+export function parseSabotageState(bytes: Uint8Array): SabotageState | null {
+  const v = parseJson(bytes);
+  if (!isRecord(v) || typeof v.powerCut !== "boolean") return null;
+  if (v.boiler === null) return { powerCut: v.powerCut, boiler: null };
+  const b = v.boiler;
+  if (!isRecord(b) || !isInt(b.endsInMs) || !Array.isArray(b.held) || !b.held.every(isString)) return null;
+  return { powerCut: v.powerCut, boiler: { endsInMs: b.endsInMs, held: b.held as string[] } };
 }

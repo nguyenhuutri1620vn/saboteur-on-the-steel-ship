@@ -120,6 +120,9 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
         kill: (slot) => room.sendKill(slot),
         report: (slot) => room.sendReport(slot),
         bell: () => room.sendBell(),
+        sabotage: (kind) => room.sendSabotage(kind),
+        fix: (station) => room.sendFix(station),
+        valve: (station, hold) => room.sendValve(station, hold),
       };
       const game = enterGame(
         root,
@@ -161,6 +164,7 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
         onTaskEffect: (s) => game.playEffect(s),
         onKilled: killed,
         onMeeting,
+        onSabotage: (st) => game.setSabotage(st),
         onGameOver: (over) => {
           hideReveal();
           closeMeeting();
@@ -176,6 +180,7 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
       if (room.taskState) game.setTaskState(room.taskState);
       if (room.ghost) killed();
       if (room.meeting) onMeeting(room.meeting);
+      game.setSabotage(room.sabotage);
       game.setVoyage(room.voyage);
     },
   }, devForcedSaboteur(room));

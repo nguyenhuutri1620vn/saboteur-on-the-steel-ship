@@ -103,3 +103,14 @@ func TestSegmentHitsBox(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerCutShortensInteriorRange(t *testing.T) {
+	viewer := Observer{X: 0, Z: 3, Level: "hold", Look: 0}
+	target := Observer{X: 5, Z: 3, Level: "hold"}
+	if !CanSee(viewer, target, movement.ShipLayout) {
+		t.Fatal("normal interior range should see 5 m ahead")
+	}
+	if CanSeeRange(viewer, target, movement.ShipLayout, 3.5) {
+		t.Fatal("power cut should hide 5 m ahead")
+	}
+}

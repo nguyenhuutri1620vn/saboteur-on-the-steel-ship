@@ -235,8 +235,19 @@ describe("Room eliminations and meetings (M6)", () => {
     expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.MEETING_REPORT, '{"body":1}');
     expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.MEETING_BELL, "{}");
     expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.VOTE_CAST, '{"target":-1}');
+    const onSabotage = vi.fn();
+    room.events = { onSabotage };
+    push(OpCode.STATE_SABOTAGE, { powerCut: true, boiler: null });
+    expect(onSabotage).toHaveBeenCalledWith({ powerCut: true, boiler: null });
+    room.sendSabotage("S01");
+    room.sendFix("breakers");
+    room.sendValve("valve-b", false);
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.SABOTAGE_START, '{"kind":"S01"}');
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.SABOTAGE_FIX, '{"station":"breakers"}');
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.SABOTAGE_HOLD, '{"station":"valve-b","hold":false}');
     push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann" }] });
     expect(room.ghost).toBe(false);
+    expect(room.sabotage.powerCut).toBe(false);
   });
 });
 

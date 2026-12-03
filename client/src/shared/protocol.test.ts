@@ -10,6 +10,9 @@ import {
   parseGameStarted,
   parseLobbyState,
   parseMeetingState,
+  parseSabotageState,
+  encodeSabotage,
+  encodeValve,
   parseSnapshot,
   parseTaskEffect,
   parseTaskState,
@@ -145,5 +148,20 @@ describe("M6 payloads", () => {
     expect(parseMeetingState(enc(noRole))).toEqual(noRole);
     expect(parseMeetingState(enc({ ...voting, phase: "party" }))).toBeNull();
     expect(parseMeetingState(enc({ ...voting, dead: ["x"] }))).toBeNull();
+  });
+});
+
+describe("M7 payloads", () => {
+  it("encodes sabotage requests", () => {
+    expect(encodeSabotage("S03")).toBe('{"kind":"S03"}');
+    expect(encodeValve("valve-a", true)).toBe('{"station":"valve-a","hold":true}');
+  });
+
+  it("parses STATE_SABOTAGE", () => {
+    expect(parseSabotageState(enc({ powerCut: true, boiler: null }))).toEqual({ powerCut: true, boiler: null });
+    const b = { powerCut: false, boiler: { endsInMs: 45000, held: ["valve-a"] } };
+    expect(parseSabotageState(enc(b))).toEqual(b);
+    expect(parseSabotageState(enc({ powerCut: 1, boiler: null }))).toBeNull();
+    expect(parseSabotageState(enc({ powerCut: false, boiler: { endsInMs: 1, held: [2] } }))).toBeNull();
   });
 });

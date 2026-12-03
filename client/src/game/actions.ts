@@ -1,5 +1,6 @@
 import type { Layout } from "../physics/layout";
 import { GameConfig } from "../shared/gameConfig";
+import type { SabotageState } from "../shared/protocol";
 import type { BodyView, RemoteView } from "./driver";
 
 /** What the context buttons look at each frame. */
@@ -54,4 +55,22 @@ export function killTarget(ctx: ActionContext): RemoteView | null {
     ctx.others.filter((o) => !o.ghost),
     GameConfig.killRange,
   );
+}
+
+/** Stations that fix the active sabotages (S03 breakers, S01 valves). */
+export function fixStations(sabotage: SabotageState): string[] {
+  const out: string[] = [];
+  if (sabotage.powerCut) out.push("breakers");
+  if (sabotage.boiler) out.push("valve-a", "valve-b");
+  return out;
+}
+
+/** The fix station a living player stands at, or null. */
+export function fixStationAt(ctx: ActionContext, sabotage: SabotageState, layout: Layout): string | null {
+  if (ctx.ghost || ctx.meeting) return null;
+  for (const id of fixStations(sabotage)) {
+    const st = layout.stations.find((s) => s.id === id);
+    if (st && st.level === ctx.me.level && dist(ctx.me, { x: st.pos[0], z: st.pos[1] }) <= layout.stationRadius) return id;
+  }
+  return null;
 }

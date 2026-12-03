@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SHIP_LAYOUT } from "../physics/layout";
-import { bellAvailable, killTarget, reportTarget, type ActionContext } from "./actions";
+import { bellAvailable, fixStationAt, fixStations, killTarget, reportTarget, type ActionContext } from "./actions";
 
 const base: ActionContext = {
   me: { x: 0, z: 0, level: "hold" },
@@ -38,5 +38,18 @@ describe("context actions", () => {
     expect(bellAvailable({ ...at, bellUsed: true }, SHIP_LAYOUT)).toBe(false);
     expect(bellAvailable({ ...at, ghost: true }, SHIP_LAYOUT)).toBe(false);
     expect(bellAvailable(base, SHIP_LAYOUT)).toBe(false);
+  });
+});
+
+describe("sabotage fixes", () => {
+  it("lists fix stations for active sabotages and finds the one I stand at", () => {
+    expect(fixStations({ powerCut: false, boiler: null })).toEqual([]);
+    const both = { powerCut: true, boiler: { endsInMs: 1, held: [] } };
+    expect(fixStations(both)).toEqual(["breakers", "valve-a", "valve-b"]);
+    const valve = SHIP_LAYOUT.stations.find((s) => s.id === "valve-b")!;
+    const at = { ...base, me: { x: valve.pos[0], z: valve.pos[1], level: valve.level } };
+    expect(fixStationAt(at, both, SHIP_LAYOUT)).toBe("valve-b");
+    expect(fixStationAt(at, { powerCut: true, boiler: null }, SHIP_LAYOUT)).toBeNull();
+    expect(fixStationAt({ ...at, ghost: true }, both, SHIP_LAYOUT)).toBeNull();
   });
 });

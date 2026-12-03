@@ -79,7 +79,10 @@
     { "id": "crate-c", "task": "T08", "level": "hold", "pos": [8.25, 4.0] },
     { "id": "ammo-store", "task": "T10", "level": "hold", "pos": [23.0, 2.5] },
     { "id": "bow-turret", "task": "T10", "level": "deck", "pos": [19.4, 0.0] },
-    { "id": "bell", "task": "", "level": "deck", "pos": [-14.5, -3.9] }
+    { "id": "bell", "task": "", "level": "deck", "pos": [-14.5, -3.9] },
+    { "id": "breakers", "task": "S03", "level": "hold", "pos": [-16.8, -5.5] },
+    { "id": "valve-a", "task": "S01", "level": "deck", "pos": [-24.5, -3.0] },
+    { "id": "valve-b", "task": "S01", "level": "deck", "pos": [-14.0, 3.4] }
   ],
   "decor": [
     { "box": [-23.0, -1.0, -21.0, 1.0], "y0": 3.0, "h": 4.0, "kind": "funnel" }
