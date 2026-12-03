@@ -342,3 +342,82 @@ func TestRegistry(t *testing.T) {
 		t.Fatal("not removed")
 	}
 }
+
+// --- in-game (M3) ---
+
+func startedRoom(t *testing.T) *room {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	return r
+}
+
+func snapshotsTo(d *fakeDispatcher, session string) [][]int64 {
+	var out [][]int64
+	for _, s := range d.sent {
+		if s.op == protocol.OpStateSnapshot && len(s.to) == 1 && s.to[0].GetSessionId() == session {
+			var v []int64
+			_ = json.Unmarshal(s.data, &v)
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func TestGameStartedListsPlayersInSlotOrder(t *testing.T) {
+	r := startedRoom(t)
+	var gs protocol.GameStarted
+	if err := json.Unmarshal(r.d.last(protocol.OpGameStarted).data, &gs); err != nil {
+		t.Fatal(err)
+	}
+	if len(gs.Players) != 2 || gs.Players[0].ID != "u1" || gs.Players[1].ID != "u2" {
+		t.Fatalf("players = %+v", gs.Players)
+	}
+}
+
+func TestSnapshotsGoToEachPlayerWithOwnAck(t *testing.T) {
+	r := startedRoom(t)
+	r.loop(fakeData{ann, protocol.OpInputMove, []byte("[1,100,0]")}, fakeData{ann, protocol.OpInputMove, []byte("[2,100,0]")})
+	annSnaps, bobSnaps := snapshotsTo(r.d, "s1"), snapshotsTo(r.d, "s2")
+	if len(annSnaps) == 0 || len(bobSnaps) == 0 {
+		t.Fatal("no snapshots")
+	}
+	a, b := annSnaps[len(annSnaps)-1], bobSnaps[len(bobSnaps)-1]
+	if a[1] != 2 || b[1] != 0 {
+		t.Fatalf("acks ann=%d bob=%d", a[1], b[1])
+	}
+	if a[2] != 2 || len(a) != 3+2*protocol.SnapshotEntryLen {
+		t.Fatalf("snapshot = %v", a)
+	}
+	// Ann (slot 0) moved +X by two run steps from spawn -12.
+	if a[4] != -12000+2*225 {
+		t.Fatalf("ann x_mm = %d", a[4])
+	}
+}
+
+func TestInputDroppedBeforeStartAndWhenMalformed(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	r.loop(fakeData{ann, protocol.OpInputMove, []byte("[1,100,0]")})
+	if len(snapshotsTo(r.d, "s1")) != 0 {
+		t.Fatal("snapshot before start")
+	}
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	r.loop(fakeData{ann, protocol.OpInputMove, []byte("garbage")}, fakeData{ann, protocol.OpInputMove, []byte("[1,999,0]")})
+	snaps := snapshotsTo(r.d, "s1")
+	if last := snaps[len(snaps)-1]; last[1] != 0 || last[4] != -12000 {
+		t.Fatalf("bad input applied: %v", last)
+	}
+}
+
+func TestLeaverRemovedFromSnapshots(t *testing.T) {
+	r := startedRoom(t)
+	r.leave(bob)
+	r.loop()
+	snaps := snapshotsTo(r.d, "s1")
+	if last := snaps[len(snaps)-1]; last[2] != 1 {
+		t.Fatalf("snapshot still has %d players", last[2])
+	}
+}

@@ -4,6 +4,8 @@
  * Change both in the same commit.
  */
 export const OpCode = {
+  INPUT_MOVE: 1,
+  STATE_SNAPSHOT: 101,
   STATE_LOBBY: 100,
   GAME_START: 200,
   GAME_STARTED: 201,
@@ -39,6 +41,62 @@ export type GameErrorCode = "not_host" | "not_enough_players" | "already_started
 export interface GameError {
   code: string;
   message: string;
+}
+
+/** GAME_STARTED payload: players in slot order. */
+export interface GameStarted {
+  players: LobbyPlayer[];
+}
+
+/** One player in a STATE_SNAPSHOT (positions in millimetres, heading in centiradians). */
+export interface SnapshotEntry {
+  slot: number;
+  xMm: number;
+  zMm: number;
+  level: number;
+  headingCrad: number;
+}
+
+export interface Snapshot {
+  tick: number;
+  ackSeq: number;
+  players: SnapshotEntry[];
+}
+
+export const SNAPSHOT_ENTRY_LEN = 5;
+
+/** Decodes STATE_SNAPSHOT: [tick, ackSeq, n, (slot, x_mm, z_mm, level, heading_crad)*n]. */
+export function parseSnapshot(bytes: Uint8Array): Snapshot | null {
+  const v = parseJson(bytes);
+  if (!Array.isArray(v) || v.length < 3 || !v.every(isInt)) return null;
+  const [tick, ackSeq, n] = v as number[];
+  if (n === undefined || n < 0 || v.length !== 3 + n * SNAPSHOT_ENTRY_LEN) return null;
+  const players: SnapshotEntry[] = [];
+  for (let i = 0; i < n; i++) {
+    const o = 3 + i * SNAPSHOT_ENTRY_LEN;
+    const [slot, xMm, zMm, level, headingCrad] = (v as number[]).slice(o, o + SNAPSHOT_ENTRY_LEN) as [
+      number, number, number, number, number,
+    ];
+    players.push({ slot, xMm, zMm, level, headingCrad });
+  }
+  return { tick: tick!, ackSeq: ackSeq!, players };
+}
+
+/** Encodes INPUT_MOVE: [seq, ix, iz] with ix/iz in -100..100. */
+export function encodeInputMove(seq: number, ix: number, iz: number): string {
+  return JSON.stringify([seq, ix, iz]);
+}
+
+/** Decodes GAME_STARTED; null if malformed. */
+export function parseGameStarted(bytes: Uint8Array): GameStarted | null {
+  const v = parseJson(bytes);
+  if (!isRecord(v) || !Array.isArray(v.players)) return null;
+  const players: LobbyPlayer[] = [];
+  for (const p of v.players) {
+    if (!isRecord(p) || !isString(p.id) || !isString(p.name)) return null;
+    players.push({ id: p.id, name: p.name });
+  }
+  return { players };
 }
 
 export interface CreateRoomResponse {

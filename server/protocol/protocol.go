@@ -2,12 +2,19 @@
 // Mirror: client/src/shared/protocol.ts. Change both in the same commit.
 package protocol
 
+import (
+	"encoding/json"
+	"strconv"
+)
+
 // Match opcodes. Server→client unless noted.
 const (
-	OpStateLobby  int64 = 100 // full lobby snapshot, to everyone
-	OpGameStart   int64 = 200 // client→server: host asks to start; empty payload
-	OpGameStarted int64 = 201 // the room left the lobby phase
-	OpGameError   int64 = 299 // a request was rejected; sent to the requester only
+	OpInputMove     int64 = 1   // client→server: [seq, ix, iz], ix/iz in -100..100
+	OpStateLobby    int64 = 100 // full lobby snapshot, to everyone
+	OpStateSnapshot int64 = 101 // per recipient: [tick, ackSeq, n, (slot, x_mm, z_mm, level, heading_crad)*n]
+	OpGameStart     int64 = 200 // client→server: host asks to start; empty payload
+	OpGameStarted   int64 = 201 // the room left the lobby phase
+	OpGameError     int64 = 299 // a request was rejected; sent to the requester only
 )
 
 // RPC ids.
@@ -40,6 +47,39 @@ type LobbyState struct {
 	MinPlayers int           `json:"minPlayers"`
 	MaxPlayers int           `json:"maxPlayers"`
 	Players    []LobbyPlayer `json:"players"`
+}
+
+// GameStarted is the GAME_STARTED payload: players in slot order.
+type GameStarted struct {
+	Players []LobbyPlayer `json:"players"`
+}
+
+// SnapshotEntryLen is the number of ints per player in STATE_SNAPSHOT.
+const SnapshotEntryLen = 5
+
+// EncodeSnapshot builds a STATE_SNAPSHOT payload as a flat JSON int array.
+func EncodeSnapshot(tick, ackSeq int64, entries []int64) []byte {
+	b := make([]byte, 0, 16+len(entries)*8)
+	b = append(b, '[')
+	b = strconv.AppendInt(b, tick, 10)
+	b = append(b, ',')
+	b = strconv.AppendInt(b, ackSeq, 10)
+	b = append(b, ',')
+	b = strconv.AppendInt(b, int64(len(entries)/SnapshotEntryLen), 10)
+	for _, v := range entries {
+		b = append(b, ',')
+		b = strconv.AppendInt(b, v, 10)
+	}
+	return append(b, ']')
+}
+
+// DecodeInputMove parses an INPUT_MOVE payload [seq, ix, iz].
+func DecodeInputMove(data []byte) (seq int64, ix, iz int, ok bool) {
+	var v []int64
+	if err := json.Unmarshal(data, &v); err != nil || len(v) != 3 {
+		return 0, 0, 0, false
+	}
+	return v[0], int(v[1]), int(v[2]), true
 }
 
 // GameError is the GAME_ERROR payload.

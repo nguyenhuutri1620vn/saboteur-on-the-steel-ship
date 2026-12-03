@@ -7,9 +7,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 
 	"github.com/heroiclabs/nakama-common/runtime"
 
+	"steelmutiny/server/movement"
 	"steelmutiny/server/protocol"
 	"steelmutiny/server/rules"
 )
@@ -33,7 +35,10 @@ type roomState struct {
 	presences    map[string]runtime.Presence // by session id
 	pendingNames map[string]string           // session id → name from join metadata
 	emptyTicks   int
+	sim          rules.Sim // valid once lobby.Phase == PhaseStarted
 }
+
+func (s *roomState) started() bool { return s.lobby.Phase == rules.PhaseStarted }
 
 type handler struct {
 	registry *Registry
@@ -146,6 +151,9 @@ func (h *handler) MatchLeave(_ context.Context, logger runtime.Logger, _ *sql.DB
 		delete(s.pendingNames, sid)
 		var removed bool
 		s.lobby, removed = rules.Leave(s.lobby, p.GetUserId(), sid)
+		if removed && s.started() {
+			s.sim = rules.RemovePlayer(s.sim, p.GetUserId())
+		}
 		changed = changed || removed
 	}
 	if changed {
@@ -157,8 +165,14 @@ func (h *handler) MatchLeave(_ context.Context, logger runtime.Logger, _ *sql.DB
 func (h *handler) MatchLoop(ctx context.Context, logger runtime.Logger, _ *sql.DB, _ runtime.NakamaModule, dispatcher runtime.MatchDispatcher, _ int64, state interface{}, messages []runtime.MatchData) interface{} {
 	s := state.(*roomState)
 	s.rememberMatchID(ctx)
+	if s.started() {
+		s.sim = rules.AdvanceTick(s.sim)
+	}
 	for _, m := range messages {
 		h.handleMessage(logger, dispatcher, s, m)
+	}
+	if s.started() {
+		sendSnapshots(logger, dispatcher, s)
 	}
 	if len(s.lobby.Players) == 0 {
 		s.emptyTicks++
@@ -188,12 +202,29 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 			return
 		}
 		s.lobby = next
+		s.sim = rules.NewSim(s.lobby, movement.ShipLayout)
 		_ = dispatcher.MatchLabelUpdate(label(s.lobby))
 		logger.Info("room %s started with %d players", s.lobby.Code, len(s.lobby.Players))
 		broadcastLobby(logger, dispatcher, s)
-		if err := dispatcher.BroadcastMessage(protocol.OpGameStarted, []byte("{}"), nil, nil, true); err != nil {
+		started, _ := json.Marshal(protocol.GameStarted{Players: lobbyPayload(s.lobby).Players})
+		if err := dispatcher.BroadcastMessage(protocol.OpGameStarted, started, nil, nil, true); err != nil {
 			logger.Error("broadcast GAME_STARTED: %v", err)
 		}
+	case protocol.OpInputMove:
+		if !s.started() {
+			return
+		}
+		seq, ix, iz, ok := protocol.DecodeInputMove(m.GetData())
+		if !ok {
+			logger.Debug("bad INPUT_MOVE from %s", sender.GetUserId())
+			return
+		}
+		next, err := rules.ApplyInput(s.sim, sender.GetUserId(), seq, ix, iz, movement.ShipLayout)
+		if err != nil {
+			logger.Debug("input from %s dropped: %v", sender.GetUserId(), err)
+			return
+		}
+		s.sim = next
 	default:
 		logger.Debug("dropping unknown opcode %d from %s", m.GetOpCode(), sender.GetUserId())
 	}
@@ -213,6 +244,40 @@ func sendError(logger runtime.Logger, dispatcher runtime.MatchDispatcher, to run
 	if err := dispatcher.BroadcastMessage(protocol.OpGameError, b, []runtime.Presence{to}, nil, true); err != nil {
 		logger.Error("send GAME_ERROR: %v", err)
 	}
+}
+
+// sendSnapshots sends each player the positions plus their own last applied input.
+// M4 replaces "everyone sees everyone" with per-recipient visibility filtering.
+func sendSnapshots(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState) {
+	entries := make([]int64, 0, len(s.sim.Players)*protocol.SnapshotEntryLen)
+	for _, p := range s.sim.Players {
+		entries = append(entries,
+			int64(p.Slot),
+			int64(math.Round(p.State.X*1000)),
+			int64(math.Round(p.State.Z*1000)),
+			int64(movement.ShipLayout.LevelIndex(p.State.Level)),
+			int64(math.Round(p.State.Heading*100)),
+		)
+	}
+	for _, p := range s.sim.Players {
+		presence := s.presenceOf(p.UserID)
+		if presence == nil {
+			continue
+		}
+		payload := protocol.EncodeSnapshot(s.sim.Tick, p.LastSeq, entries)
+		if err := dispatcher.BroadcastMessage(protocol.OpStateSnapshot, payload, []runtime.Presence{presence}, nil, false); err != nil {
+			logger.Warn("send snapshot: %v", err)
+		}
+	}
+}
+
+func (s *roomState) presenceOf(userID string) runtime.Presence {
+	for _, p := range s.lobby.Players {
+		if p.UserID == userID {
+			return s.presences[p.SessionID]
+		}
+	}
+	return nil
 }
 
 func lobbyPayload(l rules.Lobby) protocol.LobbyState {
