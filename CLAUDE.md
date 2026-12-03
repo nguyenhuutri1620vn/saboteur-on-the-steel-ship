@@ -72,8 +72,8 @@ curl -s "http://127.0.0.1:7350/v2/rpc/healthcheck?http_key=defaulthttpkey&unwrap
 
 # Client: install with npm 11 (npm 10 crashes resolving peer deps), then run the dev server
 cd client && npx npm@11 install && npm run dev -- --host
-# Phone on the same Wi-Fi: open http://<mac-lan-ip>:5173 (Vite prints the URL;
-# it picks another port if 5173 is busy). The client reaches Nakama on the same host.
+# Desktop: http://localhost:5180. Phone on the same Wi-Fi: http://<mac-lan-ip>:5180
+# (fixed port, strictPort: Vite fails instead of silently switching). The client reaches Nakama on the same host.
 
 # Checks
 cd client && npm run typecheck && npm run lint && npm test

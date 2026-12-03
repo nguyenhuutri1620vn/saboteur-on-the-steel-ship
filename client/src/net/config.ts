@@ -11,7 +11,7 @@ const DEFAULT_SERVER_KEY = "defaultkey";
 
 /**
  * Builds the network config from Vite env vars. The host defaults to the page's own
- * hostname so a phone opening http://<lan-ip>:5173 reaches Nakama on that same machine.
+ * hostname so a phone opening http://<lan-ip>:5180 reaches Nakama on that same machine.
  */
 export function loadNetConfig(
   env: Record<string, string | undefined>,
