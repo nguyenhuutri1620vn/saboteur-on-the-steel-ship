@@ -1,13 +1,14 @@
-import type { ConnectResult } from "../net/connection";
+import type { Connection, ConnectResult } from "../net/connection";
 
 /**
  * Title overlay with the "Enter game" button. The tap is the user gesture iOS needs
- * before audio/mic can be enabled (later milestones); in M0 it starts the connection.
+ * before audio/mic can be enabled (later milestones); it starts the connection and,
+ * once connected, hands over to `onConnected` (the lobby).
  */
 export function mountEnterScreen(
   root: HTMLElement,
   onEnter: () => Promise<ConnectResult>,
-  opts: { fatal?: string } = {},
+  opts: { fatal?: string; onConnected?: (connection: Connection) => void } = {},
 ): void {
   const panel = document.createElement("div");
   panel.className = "enter";
@@ -37,6 +38,10 @@ export function mountEnterScreen(
       status.textContent = `Connected (server v${result.serverVersion})`;
       status.dataset.state = "ok";
       button.hidden = true;
+      if (opts.onConnected) {
+        panel.remove();
+        opts.onConnected(result.connection);
+      }
     } else {
       status.textContent = result.message;
       status.dataset.state = "error";

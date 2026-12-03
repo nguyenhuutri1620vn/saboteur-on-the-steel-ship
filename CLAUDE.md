@@ -73,6 +73,8 @@ curl -s "http://127.0.0.1:7350/v2/rpc/healthcheck?http_key=defaulthttpkey&unwrap
 # Client: install with npm 11 (npm 10 crashes resolving peer deps), then run the dev server
 cd client && npx npm@11 install && npm run dev -- --host
 # Desktop: http://localhost:5180. Phone on the same Wi-Fi: http://<mac-lan-ip>:5180
+# Several players on one computer (dev builds only): open tabs with ?player=1, ?player=2, ...
+# Dev mode (STEELMUTINY_DEV_MODE=true in infra/nakama/local.yml) lets a room start with 2 players.
 # (fixed port, strictPort: Vite fails instead of silently switching). The client reaches Nakama on the same host.
 
 # Checks
