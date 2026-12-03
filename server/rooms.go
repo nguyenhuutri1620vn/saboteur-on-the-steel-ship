@@ -52,6 +52,7 @@ func createRoomRPC(reg *match.Registry, intn func(int) int) rpcFunc {
 			matchID, err := nk.MatchCreate(ctx, match.ModuleName, map[string]interface{}{
 				match.ParamCode:       code,
 				match.ParamMinPlayers: rules.MinPlayersFor(devMode(ctx)),
+				match.ParamDevMode:    devMode(ctx),
 			})
 			if err != nil {
 				reg.Remove(code, "")

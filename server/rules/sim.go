@@ -17,6 +17,8 @@ var (
 const (
 	// MaxInputAxis is the quantized stick range on the wire (-100..100).
 	MaxInputAxis = 100
+	// MaxLookCrad bounds the camera yaw on the wire (π in centiradians, rounded up).
+	MaxLookCrad = 315
 	// InputTokenMax caps how many inputs a player can bank (absorbs network bunching).
 	InputTokenMax = 4
 )
@@ -28,6 +30,8 @@ type SimPlayer struct {
 	State   movement.State
 	LastSeq int64
 	Tokens  int
+	// Look is the camera direction (radians from +X toward +Z) used for the vision cone.
+	Look float64
 }
 
 // Sim is the authoritative movement state after the game starts.
@@ -73,14 +77,15 @@ func AdvanceTick(s Sim) Sim {
 }
 
 // ApplyInput validates one INPUT_MOVE and moves the player by one tick.
-func ApplyInput(s Sim, userID string, seq int64, ix, iz int, layout *movement.Layout) (Sim, error) {
+func ApplyInput(s Sim, userID string, seq int64, ix, iz, look int, layout *movement.Layout) (Sim, error) {
 	i := s.index(userID)
 	switch {
 	case i < 0:
 		return s, ErrUnknownPlayer
 	case seq <= s.Players[i].LastSeq:
 		return s, ErrStaleInput
-	case ix < -MaxInputAxis || ix > MaxInputAxis || iz < -MaxInputAxis || iz > MaxInputAxis:
+	case ix < -MaxInputAxis || ix > MaxInputAxis || iz < -MaxInputAxis || iz > MaxInputAxis ||
+		look < -MaxLookCrad || look > MaxLookCrad:
 		return s, ErrBadInput
 	case s.Players[i].Tokens <= 0:
 		return s, ErrInputFlood
@@ -89,6 +94,7 @@ func ApplyInput(s Sim, userID string, seq int64, ix, iz int, layout *movement.La
 	p := &players[i]
 	p.Tokens--
 	p.LastSeq = seq
+	p.Look = float64(look) / 100
 	p.State = movement.Step(p.State, movement.InputFromQuantized(ix, iz), movement.Dt, layout)
 	return Sim{Tick: s.Tick, Players: players}, nil
 }
@@ -100,5 +106,18 @@ func RemovePlayer(s Sim, userID string) Sim {
 		return s
 	}
 	players := append(s.copyPlayers()[:i], s.Players[i+1:]...)
+	return Sim{Tick: s.Tick, Players: players}
+}
+
+// ResetInputSeq is used when a player reconnects with a new session: the new client
+// starts its sequence numbers from 1 again.
+func ResetInputSeq(s Sim, userID string) Sim {
+	i := s.index(userID)
+	if i < 0 {
+		return s
+	}
+	players := s.copyPlayers()
+	players[i].LastSeq = 0
+	players[i].Tokens = InputTokenMax
 	return Sim{Tick: s.Tick, Players: players}
 }

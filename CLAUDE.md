@@ -76,6 +76,7 @@ cd client && npx npm@11 install && npm run dev -- --host
 # Desktop: http://localhost:5180. Phone on the same Wi-Fi: http://<mac-lan-ip>:5180
 # Several players on one computer (dev builds only): open tabs with ?player=1, ?player=2, ...
 # Walk the ship without a server (dev builds only): http://localhost:5180/?sandbox=1
+# Force the host to be the saboteur (dev server + dev build only): add &saboteur=me to the host's URL
 # Dev mode (STEELMUTINY_DEV_MODE=true in infra/nakama/local.yml) lets a room start with 2 players.
 # (fixed port, strictPort: Vite fails instead of silently switching). The client reaches Nakama on the same host.
 

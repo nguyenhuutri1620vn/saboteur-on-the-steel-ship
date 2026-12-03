@@ -28,6 +28,7 @@ func TestClientParity(t *testing.T) {
 		"STATE_LOBBY":    OpStateLobby,
 		"GAME_START":     OpGameStart,
 		"GAME_STARTED":   OpGameStarted,
+		"GAME_ROLE":      OpGameRole,
 		"GAME_ERROR":     OpGameError,
 	}
 	if len(got) != len(want) {
@@ -53,11 +54,11 @@ func TestEncodeSnapshot(t *testing.T) {
 }
 
 func TestDecodeInputMove(t *testing.T) {
-	if seq, ix, iz, ok := DecodeInputMove([]byte("[12,-100,55]")); !ok || seq != 12 || ix != -100 || iz != 55 {
-		t.Fatalf("got %d %d %d %v", seq, ix, iz, ok)
+	if in, ok := DecodeInputMove([]byte("[12,-100,55,-157]")); !ok || in != (InputMove{12, -100, 55, -157}) {
+		t.Fatalf("got %+v %v", in, ok)
 	}
-	for _, bad := range []string{"", "{}", "[1,2]", "[1,2,3,4]", "[1.5,2,3]", `["a",1,2]`} {
-		if _, _, _, ok := DecodeInputMove([]byte(bad)); ok {
+	for _, bad := range []string{"", "{}", "[1,2,3]", "[1,2,3,4,5]", "[1.5,2,3,4]", `["a",1,2,3]`} {
+		if _, ok := DecodeInputMove([]byte(bad)); ok {
 			t.Errorf("accepted %q", bad)
 		}
 	}

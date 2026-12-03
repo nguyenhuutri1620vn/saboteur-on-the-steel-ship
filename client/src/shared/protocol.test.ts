@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { encodeInputMove, parseGameError, parseGameStarted, parseLobbyState, parseSnapshot } from "./protocol";
+import {
+  encodeInputMove,
+  encodeLook,
+  parseGameError,
+  parseGameRole,
+  parseGameStarted,
+  parseLobbyState,
+  parseSnapshot,
+} from "./protocol";
 
 const enc = (v: unknown) => new TextEncoder().encode(typeof v === "string" ? v : JSON.stringify(v));
 
@@ -64,7 +72,18 @@ describe("snapshot and input", () => {
     }
   });
   it("encodes INPUT_MOVE", () => {
-    expect(encodeInputMove(12, -100, 55)).toBe("[12,-100,55]");
+    expect(encodeInputMove(12, -100, 55, -157)).toBe("[12,-100,55,-157]");
+  });
+  it("wraps and clamps the look angle", () => {
+    expect(encodeLook(0)).toBe(0);
+    expect(encodeLook(Math.PI / 2)).toBe(157);
+    expect(encodeLook(2 * Math.PI + 0.5)).toBe(50);
+    expect(Math.abs(encodeLook(Math.PI))).toBe(314);
+  });
+  it("parses GAME_ROLE", () => {
+    expect(parseGameRole(enc({ role: "saboteur", teammates: ["u2"] }))).toEqual({ role: "saboteur", teammates: ["u2"] });
+    expect(parseGameRole(enc({ role: "captain", teammates: [] }))).toBeNull();
+    expect(parseGameRole(enc({ role: "sailor" }))).toBeNull();
   });
   it("parses GAME_STARTED", () => {
     expect(parseGameStarted(enc({ players: [{ id: "u1", name: "Ann" }] }))).toEqual({ players: [{ id: "u1", name: "Ann" }] });

@@ -16,8 +16,8 @@ export interface RemoteView extends CharacterView {
  * the net driver predicts the local player and interpolates everyone else.
  */
 export interface GameDriver {
-  /** Called at the fixed tick rate with the quantized camera-relative input (-100..100). */
-  tick(ix: number, iz: number): void;
+  /** Fixed tick: quantized camera-relative input (-100..100) and camera yaw (centiradians). */
+  tick(ix: number, iz: number, lookCrad: number): void;
   /** The local player, blended `alpha` of the way from the previous tick to the current one. */
   me(alpha: number): CharacterView;
   /** Other players to draw this frame. */

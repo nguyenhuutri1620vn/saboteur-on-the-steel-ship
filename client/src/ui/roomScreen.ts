@@ -10,7 +10,13 @@ export interface RoomScreenActions {
 }
 
 /** The room (pre-game) screen: invite code, player list, Start / Leave. Returns an unmount function. */
-export function mountRoomScreen(root: HTMLElement, room: Room, actions: RoomScreenActions): () => void {
+export function mountRoomScreen(
+  root: HTMLElement,
+  room: Room,
+  actions: RoomScreenActions,
+  /** Dev only (R11): user id to force as saboteur when this host starts. */
+  forceSaboteur?: string,
+): () => void {
   const code = el("div", { className: "invite-code" });
   const count = el("p", { className: "muted" });
   const list = el("ul", { className: "players" });
@@ -77,7 +83,7 @@ export function mountRoomScreen(root: HTMLElement, room: Room, actions: RoomScre
 
   start.addEventListener("click", () => {
     start.disabled = true;
-    room.requestStart().catch((err: unknown) => {
+    room.requestStart(forceSaboteur).catch((err: unknown) => {
       console.warn("start failed", err);
       render();
     });

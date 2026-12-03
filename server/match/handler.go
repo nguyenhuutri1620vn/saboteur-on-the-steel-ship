@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/rand/v2"
 
 	"github.com/heroiclabs/nakama-common/runtime"
 
 	"steelmutiny/server/movement"
 	"steelmutiny/server/protocol"
 	"steelmutiny/server/rules"
+	"steelmutiny/server/visibility"
 )
 
 const (
@@ -26,6 +28,7 @@ const (
 
 	ParamCode       = "code"
 	ParamMinPlayers = "minPlayers"
+	ParamDevMode    = "devMode"
 )
 
 // roomState is the per-match state Nakama passes between callbacks.
@@ -36,18 +39,22 @@ type roomState struct {
 	pendingNames map[string]string           // session id → name from join metadata
 	emptyTicks   int
 	sim          rules.Sim // valid once lobby.Phase == PhaseStarted
+	roles        map[string]rules.Role
+	devMode      bool
 }
 
 func (s *roomState) started() bool { return s.lobby.Phase == rules.PhaseStarted }
 
 type handler struct {
 	registry *Registry
+	// intn picks saboteurs; math/rand/v2's global source is randomly seeded. Tests override it.
+	intn func(int) int
 }
 
 // NewHandler returns the factory registered with initializer.RegisterMatch.
 func NewHandler(reg *Registry) func(context.Context, runtime.Logger, *sql.DB, runtime.NakamaModule) (runtime.Match, error) {
 	return func(context.Context, runtime.Logger, *sql.DB, runtime.NakamaModule) (runtime.Match, error) {
-		return &handler{registry: reg}, nil
+		return &handler{registry: reg, intn: rand.IntN}, nil
 	}
 }
 
@@ -75,7 +82,9 @@ func (h *handler) MatchInit(ctx context.Context, logger runtime.Logger, _ *sql.D
 		minPlayers = rules.MinPlayersProd
 	}
 	matchID, _ := ctx.Value(runtime.RUNTIME_CTX_MATCH_ID).(string)
+	devMode, _ := params[ParamDevMode].(bool)
 	s := &roomState{
+		devMode:      devMode,
 		matchID:      matchID,
 		lobby:        rules.NewLobby(code, minPlayers),
 		presences:    map[string]runtime.Presence{},
@@ -136,6 +145,12 @@ func (h *handler) MatchJoin(_ context.Context, logger runtime.Logger, _ *sql.DB,
 		if old, ok := s.presences[replaced]; ok && replaced != "" {
 			delete(s.presences, replaced)
 			_ = dispatcher.MatchKick([]runtime.Presence{old})
+		}
+		if replaced != "" && s.started() {
+			// Same account on a new session mid-game: catch the new client up.
+			s.sim = rules.ResetInputSeq(s.sim, p.GetUserId())
+			sendGameStarted(logger, dispatcher, s, []runtime.Presence{p})
+			sendRole(logger, dispatcher, s, p)
 		}
 	}
 	broadcastLobby(logger, dispatcher, s)
@@ -203,23 +218,26 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 		}
 		s.lobby = next
 		s.sim = rules.NewSim(s.lobby, movement.ShipLayout)
+		s.roles = rules.AssignRoles(userIDs(s.lobby), rules.SaboteurCount, forcedSaboteur(s, m.GetData()), h.intn)
 		_ = dispatcher.MatchLabelUpdate(label(s.lobby))
 		logger.Info("room %s started with %d players", s.lobby.Code, len(s.lobby.Players))
 		broadcastLobby(logger, dispatcher, s)
-		started, _ := json.Marshal(protocol.GameStarted{Players: lobbyPayload(s.lobby).Players})
-		if err := dispatcher.BroadcastMessage(protocol.OpGameStarted, started, nil, nil, true); err != nil {
-			logger.Error("broadcast GAME_STARTED: %v", err)
+		sendGameStarted(logger, dispatcher, s, nil)
+		for _, p := range s.lobby.Players {
+			if presence := s.presences[p.SessionID]; presence != nil {
+				sendRole(logger, dispatcher, s, presence)
+			}
 		}
 	case protocol.OpInputMove:
 		if !s.started() {
 			return
 		}
-		seq, ix, iz, ok := protocol.DecodeInputMove(m.GetData())
+		in, ok := protocol.DecodeInputMove(m.GetData())
 		if !ok {
 			logger.Debug("bad INPUT_MOVE from %s", sender.GetUserId())
 			return
 		}
-		next, err := rules.ApplyInput(s.sim, sender.GetUserId(), seq, ix, iz, movement.ShipLayout)
+		next, err := rules.ApplyInput(s.sim, sender.GetUserId(), in.Seq, in.IX, in.IZ, in.Look, movement.ShipLayout)
 		if err != nil {
 			logger.Debug("input from %s dropped: %v", sender.GetUserId(), err)
 			return
@@ -246,23 +264,71 @@ func sendError(logger runtime.Logger, dispatcher runtime.MatchDispatcher, to run
 	}
 }
 
-// sendSnapshots sends each player the positions plus their own last applied input.
-// M4 replaces "everyone sees everyone" with per-recipient visibility filtering.
+func userIDs(l rules.Lobby) []string {
+	ids := make([]string, len(l.Players))
+	for i, p := range l.Players {
+		ids[i] = p.UserID
+	}
+	return ids
+}
+
+// forcedSaboteur reads the dev-only {"saboteur": userId} from GAME_START (R11).
+func forcedSaboteur(s *roomState, data []byte) string {
+	if !s.devMode || len(data) == 0 {
+		return ""
+	}
+	var req protocol.GameStartRequest
+	if err := json.Unmarshal(data, &req); err != nil {
+		return ""
+	}
+	return req.Saboteur
+}
+
+func sendGameStarted(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState, to []runtime.Presence) {
+	b, _ := json.Marshal(protocol.GameStarted{Players: lobbyPayload(s.lobby).Players})
+	if err := dispatcher.BroadcastMessage(protocol.OpGameStarted, b, to, nil, true); err != nil {
+		logger.Error("send GAME_STARTED: %v", err)
+	}
+}
+
+// sendRole tells one player their own role, privately. Never broadcast this.
+func sendRole(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState, to runtime.Presence) {
+	userID := to.GetUserId()
+	b, _ := json.Marshal(protocol.GameRole{Role: string(s.roles[userID]), Teammates: rules.Teammates(s.roles, userID)})
+	if err := dispatcher.BroadcastMessage(protocol.OpGameRole, b, []runtime.Presence{to}, nil, true); err != nil {
+		logger.Error("send GAME_ROLE: %v", err)
+	}
+}
+
+func observer(p rules.SimPlayer) visibility.Observer {
+	return visibility.Observer{X: p.State.X, Z: p.State.Z, Level: p.State.Level, Look: p.Look}
+}
+
+func appendEntry(entries []int64, p rules.SimPlayer) []int64 {
+	return append(entries,
+		int64(p.Slot),
+		int64(math.Round(p.State.X*1000)),
+		int64(math.Round(p.State.Z*1000)),
+		int64(movement.ShipLayout.LevelIndex(p.State.Level)),
+		int64(math.Round(p.State.Heading*100)),
+	)
+}
+
+// sendSnapshots sends each player their own state (+ ack) and only the players they
+// can see (server-side visibility filtering, R5). Nothing else leaves the server.
 func sendSnapshots(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState) {
 	entries := make([]int64, 0, len(s.sim.Players)*protocol.SnapshotEntryLen)
-	for _, p := range s.sim.Players {
-		entries = append(entries,
-			int64(p.Slot),
-			int64(math.Round(p.State.X*1000)),
-			int64(math.Round(p.State.Z*1000)),
-			int64(movement.ShipLayout.LevelIndex(p.State.Level)),
-			int64(math.Round(p.State.Heading*100)),
-		)
-	}
 	for _, p := range s.sim.Players {
 		presence := s.presenceOf(p.UserID)
 		if presence == nil {
 			continue
+		}
+		viewer := observer(p)
+		entries = appendEntry(entries[:0], p)
+		for _, o := range s.sim.Players {
+			if o.UserID != p.UserID && visibility.CanSee(viewer, observer(o), movement.ShipLayout) {
+				entries = appendEntry(entries, o)
+			}
 		}
 		payload := protocol.EncodeSnapshot(s.sim.Tick, p.LastSeq, entries)
 		if err := dispatcher.BroadcastMessage(protocol.OpStateSnapshot, payload, []runtime.Presence{presence}, nil, false); err != nil {

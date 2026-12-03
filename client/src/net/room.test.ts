@@ -160,8 +160,13 @@ describe("Room in game", () => {
     push(OpCode.STATE_SNAPSHOT, { not: "an array" });
     expect(onSnapshot).toHaveBeenCalledWith({ tick: 5, ackSeq: 1, players: [] });
     expect(onSnapshot).toHaveBeenCalledTimes(1);
-    res.room.sendInput(3, 100, -20);
-    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.INPUT_MOVE, "[3,100,-20]");
+    res.room.sendInput(3, 100, -20, 12);
+    expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.INPUT_MOVE, "[3,100,-20,12]");
+    const onRole = vi.fn();
+    res.room.events = { onRole };
+    push(OpCode.GAME_ROLE, { role: "sailor", teammates: [] });
+    expect(onRole).toHaveBeenCalledWith({ role: "sailor", teammates: [] });
+    expect(res.room.role?.role).toBe("sailor");
   });
 });
 

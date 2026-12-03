@@ -11,6 +11,7 @@ import { CameraConfig, applyDrag, backDirection, clampDistance, type OrbitCamera
 import { createNameTag } from "../render/nameTag";
 import { createShipView } from "../render/shipView";
 import { GameConfig } from "../shared/gameConfig";
+import { encodeLook } from "../shared/protocol";
 import { el } from "../ui/dom";
 import type { GameDriver } from "./driver";
 
@@ -97,7 +98,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   const loop = new FixedLoop(1 / GameConfig.tickHz, () => {
     const stick = strongerStick(joystick.stick, keyboardStick(keyboard.pressed));
     const move = cameraRelativeMove(stick, cam.yaw);
-    driver.tick(quantizeAxis(move.x), quantizeAxis(move.z));
+    driver.tick(quantizeAxis(move.x), quantizeAxis(move.z), encodeLook(cam.yaw));
   });
 
   const raycaster = new THREE.Raycaster();

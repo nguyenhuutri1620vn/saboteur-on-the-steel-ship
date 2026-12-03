@@ -9,11 +9,12 @@ import (
 
 // Match opcodes. Server→client unless noted.
 const (
-	OpInputMove     int64 = 1   // client→server: [seq, ix, iz], ix/iz in -100..100
+	OpInputMove     int64 = 1   // client→server: [seq, ix, iz, look_crad], ix/iz in -100..100
 	OpStateLobby    int64 = 100 // full lobby snapshot, to everyone
 	OpStateSnapshot int64 = 101 // per recipient: [tick, ackSeq, n, (slot, x_mm, z_mm, level, heading_crad)*n]
-	OpGameStart     int64 = 200 // client→server: host asks to start; empty payload
-	OpGameStarted   int64 = 201 // the room left the lobby phase
+	OpGameStart     int64 = 200 // client→server: host asks to start; optional {"saboteur": userId} in dev mode
+	OpGameStarted   int64 = 201 // the room left the lobby phase; {"players": [...]} in slot order
+	OpGameRole      int64 = 202 // private: this player's own role (+ saboteur teammates)
 	OpGameError     int64 = 299 // a request was rejected; sent to the requester only
 )
 
@@ -73,13 +74,33 @@ func EncodeSnapshot(tick, ackSeq int64, entries []int64) []byte {
 	return append(b, ']')
 }
 
-// DecodeInputMove parses an INPUT_MOVE payload [seq, ix, iz].
-func DecodeInputMove(data []byte) (seq int64, ix, iz int, ok bool) {
+// InputMove is a decoded INPUT_MOVE.
+type InputMove struct {
+	Seq    int64
+	IX, IZ int
+	// Look is the camera yaw in centiradians.
+	Look int
+}
+
+// DecodeInputMove parses an INPUT_MOVE payload [seq, ix, iz, look_crad].
+func DecodeInputMove(data []byte) (InputMove, bool) {
 	var v []int64
-	if err := json.Unmarshal(data, &v); err != nil || len(v) != 3 {
-		return 0, 0, 0, false
+	if err := json.Unmarshal(data, &v); err != nil || len(v) != 4 {
+		return InputMove{}, false
 	}
-	return v[0], int(v[1]), int(v[2]), true
+	return InputMove{Seq: v[0], IX: int(v[1]), IZ: int(v[2]), Look: int(v[3])}, true
+}
+
+// GameStartRequest is the optional GAME_START payload (honoured in dev mode only).
+type GameStartRequest struct {
+	Saboteur string `json:"saboteur"`
+}
+
+// GameRole is the private GAME_ROLE payload. Teammates is always a list (empty for
+// sailors) so a sailor's packet has the same shape as a saboteur's.
+type GameRole struct {
+	Role      string   `json:"role"`
+	Teammates []string `json:"teammates"`
 }
 
 // GameError is the GAME_ERROR payload.

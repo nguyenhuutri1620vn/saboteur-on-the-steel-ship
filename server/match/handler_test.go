@@ -1,12 +1,14 @@
 package match
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
 
 	"github.com/heroiclabs/nakama-common/runtime"
 
+	"steelmutiny/server/movement"
 	"steelmutiny/server/protocol"
 )
 
@@ -92,18 +94,24 @@ type room struct {
 }
 
 func newRoom(t *testing.T, minPlayers int) *room {
+	return newRoomWith(t, minPlayers, false)
+}
+
+func newRoomWith(t *testing.T, minPlayers int, devMode bool) *room {
 	reg := NewRegistry()
 	reg.Put("ABC234", "match-1")
 	m, _ := NewHandler(reg)(context.Background(), nopLogger{}, nil, nil)
 	ctx := context.WithValue(context.Background(), runtime.RUNTIME_CTX_MATCH_ID, "match-1") //nolint:staticcheck // Nakama uses string keys
-	state, rate, lbl := m.MatchInit(ctx, nopLogger{}, nil, nil, map[string]interface{}{ParamCode: "ABC234", ParamMinPlayers: minPlayers})
+	state, rate, lbl := m.MatchInit(ctx, nopLogger{}, nil, nil, map[string]interface{}{ParamCode: "ABC234", ParamMinPlayers: minPlayers, ParamDevMode: devMode})
 	if rate != TickRate {
 		t.Fatalf("tick rate %d", rate)
 	}
 	if lbl != `{"code":"ABC234","open":true}` {
 		t.Fatalf("label %s", lbl)
 	}
-	return &room{t: t, h: m.(*handler), reg: reg, d: &fakeDispatcher{}, state: state, ctx: ctx}
+	h := m.(*handler)
+	h.intn = func(int) int { return 0 } // deterministic saboteur pick in tests
+	return &room{t: t, h: h, reg: reg, d: &fakeDispatcher{}, state: state, ctx: ctx}
 }
 
 func (r *room) attempt(p fakePresence, name string) (bool, string) {
@@ -378,7 +386,7 @@ func TestGameStartedListsPlayersInSlotOrder(t *testing.T) {
 
 func TestSnapshotsGoToEachPlayerWithOwnAck(t *testing.T) {
 	r := startedRoom(t)
-	r.loop(fakeData{ann, protocol.OpInputMove, []byte("[1,100,0]")}, fakeData{ann, protocol.OpInputMove, []byte("[2,100,0]")})
+	r.loop(fakeData{ann, protocol.OpInputMove, []byte("[1,100,0,0]")}, fakeData{ann, protocol.OpInputMove, []byte("[2,100,0,0]")})
 	annSnaps, bobSnaps := snapshotsTo(r.d, "s1"), snapshotsTo(r.d, "s2")
 	if len(annSnaps) == 0 || len(bobSnaps) == 0 {
 		t.Fatal("no snapshots")
@@ -400,12 +408,12 @@ func TestInputDroppedBeforeStartAndWhenMalformed(t *testing.T) {
 	r := newRoom(t, 2)
 	r.join(ann, "Ann")
 	r.join(bob, "Bob")
-	r.loop(fakeData{ann, protocol.OpInputMove, []byte("[1,100,0]")})
+	r.loop(fakeData{ann, protocol.OpInputMove, []byte("[1,100,0,0]")})
 	if len(snapshotsTo(r.d, "s1")) != 0 {
 		t.Fatal("snapshot before start")
 	}
 	r.loop(fakeData{ann, protocol.OpGameStart, nil})
-	r.loop(fakeData{ann, protocol.OpInputMove, []byte("garbage")}, fakeData{ann, protocol.OpInputMove, []byte("[1,999,0]")})
+	r.loop(fakeData{ann, protocol.OpInputMove, []byte("garbage")}, fakeData{ann, protocol.OpInputMove, []byte("[1,999,0,0]")})
 	snaps := snapshotsTo(r.d, "s1")
 	if last := snaps[len(snaps)-1]; last[1] != 0 || last[4] != -12000 {
 		t.Fatalf("bad input applied: %v", last)
@@ -419,5 +427,125 @@ func TestLeaverRemovedFromSnapshots(t *testing.T) {
 	snaps := snapshotsTo(r.d, "s1")
 	if last := snaps[len(snaps)-1]; last[2] != 1 {
 		t.Fatalf("snapshot still has %d players", last[2])
+	}
+}
+
+// --- roles and visibility (M4) ---
+
+func roleOf(t *testing.T, d *fakeDispatcher, session string) protocol.GameRole {
+	t.Helper()
+	var found []protocol.GameRole
+	for _, s := range d.sent {
+		if s.op != protocol.OpGameRole {
+			continue
+		}
+		if len(s.to) != 1 {
+			t.Fatalf("GAME_ROLE sent to %d presences", len(s.to))
+		}
+		if s.to[0].GetSessionId() == session {
+			var r protocol.GameRole
+			_ = json.Unmarshal(s.data, &r)
+			found = append(found, r)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("session %s got %d roles", session, len(found))
+	}
+	return found[0]
+}
+
+func TestEachPlayerGetsOnlyTheirOwnRole(t *testing.T) {
+	r := newRoom(t, 2)
+	cid := fakePresence{"u3", "s3"}
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	r.join(cid, "Cid")
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	roles := map[string]protocol.GameRole{"s1": roleOf(t, r.d, "s1"), "s2": roleOf(t, r.d, "s2"), "s3": roleOf(t, r.d, "s3")}
+	saboteurs := 0
+	for _, role := range roles {
+		if role.Role == "saboteur" {
+			saboteurs++
+		}
+		if role.Teammates == nil || len(role.Teammates) != 0 {
+			t.Fatalf("with 1 saboteur nobody has teammates: %+v", role)
+		}
+	}
+	if saboteurs != 1 {
+		t.Fatalf("roles = %+v", roles)
+	}
+}
+
+// The anti-leak test: nothing a sailor receives may mention the saboteur's role.
+func TestSailorPacketsNeverContainSaboteurRole(t *testing.T) {
+	r := newRoom(t, 2)
+	r.join(ann, "Ann")
+	r.join(bob, "Bob")
+	r.loop(fakeData{ann, protocol.OpGameStart, nil})
+	sailor := "s1"
+	if roleOf(t, r.d, "s1").Role == "saboteur" {
+		sailor = "s2"
+	}
+	for i := 0; i < 5; i++ {
+		r.loop()
+	}
+	for _, s := range r.d.sent {
+		toSailor := s.to == nil
+		for _, p := range s.to {
+			toSailor = toSailor || p.GetSessionId() == sailor
+		}
+		if toSailor && bytes.Contains(s.data, []byte("saboteur")) {
+			t.Fatalf("sailor received op %d containing a role: %s", s.op, s.data)
+		}
+	}
+}
+
+func TestForcedSaboteurOnlyInDevMode(t *testing.T) {
+	for _, dev := range []bool{true, false} {
+		r := newRoomWith(t, 2, dev)
+		r.join(ann, "Ann")
+		r.join(bob, "Bob")
+		r.loop(fakeData{ann, protocol.OpGameStart, []byte(`{"saboteur":"u2"}`)})
+		bobRole := roleOf(t, r.d, "s2").Role
+		// intn always returns 0, so without forcing the pick is the first player (Ann).
+		if want := map[bool]string{true: "saboteur", false: "sailor"}[dev]; bobRole != want {
+			t.Fatalf("dev=%v: Bob is %s", dev, bobRole)
+		}
+	}
+}
+
+func TestSnapshotOnlyContainsVisiblePlayers(t *testing.T) {
+	r := startedRoom(t)
+	s := r.state.(*roomState)
+	// Bob goes down to the hold: Ann must stop receiving his position.
+	s.sim.Players[1].State = movement.State{X: 5, Z: 3, Level: "hold"}
+	r.loop()
+	annSnaps := snapshotsTo(r.d, "s1")
+	last := annSnaps[len(annSnaps)-1]
+	if last[2] != 1 || last[3] != 0 {
+		t.Fatalf("Ann's snapshot = %v (should only contain herself)", last)
+	}
+	// Back next to Ann (inside the 2.5 m bubble): visible again.
+	s.sim.Players[1].State = movement.State{X: -11, Z: -2.5, Level: "deck"}
+	r.loop()
+	annSnaps = snapshotsTo(r.d, "s1")
+	if last = annSnaps[len(annSnaps)-1]; last[2] != 2 {
+		t.Fatalf("Ann's snapshot = %v", last)
+	}
+}
+
+func TestRejoinMidGameResendsStartAndRole(t *testing.T) {
+	r := startedRoom(t)
+	r.loop(fakeData{bob, protocol.OpInputMove, []byte("[40,0,0,0]")})
+	bob2 := fakePresence{"u2", "s2b"}
+	r.join(bob2, "Bob")
+	roleOf(t, r.d, "s2b")
+	if s := r.d.last(protocol.OpGameStarted); len(s.to) != 1 || s.to[0].GetSessionId() != "s2b" {
+		t.Fatalf("GAME_STARTED not resent to the new session: %+v", s)
+	}
+	r.loop(fakeData{bob2, protocol.OpInputMove, []byte("[1,0,0,0]")})
+	snaps := snapshotsTo(r.d, "s2b")
+	if last := snaps[len(snaps)-1]; last[1] != 1 {
+		t.Fatalf("new session's seq 1 not accepted: %v", last)
 	}
 }

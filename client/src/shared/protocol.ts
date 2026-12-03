@@ -9,6 +9,7 @@ export const OpCode = {
   STATE_LOBBY: 100,
   GAME_START: 200,
   GAME_STARTED: 201,
+  GAME_ROLE: 202,
   GAME_ERROR: 299,
 } as const;
 
@@ -82,9 +83,30 @@ export function parseSnapshot(bytes: Uint8Array): Snapshot | null {
   return { tick: tick!, ackSeq: ackSeq!, players };
 }
 
-/** Encodes INPUT_MOVE: [seq, ix, iz] with ix/iz in -100..100. */
-export function encodeInputMove(seq: number, ix: number, iz: number): string {
-  return JSON.stringify([seq, ix, iz]);
+/** Encodes INPUT_MOVE: [seq, ix, iz, look_crad] with ix/iz in -100..100. */
+export function encodeInputMove(seq: number, ix: number, iz: number, lookCrad: number): string {
+  return JSON.stringify([seq, ix, iz, lookCrad]);
+}
+
+/** Camera yaw → wire centiradians in [-314, 314] (server accepts ±315). */
+export function encodeLook(yaw: number): number {
+  const wrapped = Math.atan2(Math.sin(yaw), Math.cos(yaw));
+  return Math.max(-314, Math.min(314, Math.round(wrapped * 100)));
+}
+
+export type Role = "sailor" | "saboteur";
+
+/** Private GAME_ROLE payload. */
+export interface GameRole {
+  role: Role;
+  teammates: string[];
+}
+
+export function parseGameRole(bytes: Uint8Array): GameRole | null {
+  const v = parseJson(bytes);
+  if (!isRecord(v) || (v.role !== "sailor" && v.role !== "saboteur") || !Array.isArray(v.teammates)) return null;
+  if (!v.teammates.every(isString)) return null;
+  return { role: v.role, teammates: v.teammates as string[] };
 }
 
 /** Decodes GAME_STARTED; null if malformed. */

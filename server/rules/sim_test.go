@@ -31,7 +31,7 @@ func TestNewSimUsesSpawnsInSlotOrder(t *testing.T) {
 func TestApplyInputMovesWithSharedFunction(t *testing.T) {
 	s := startedSim(t)
 	before := s.Players[0].State
-	s, err := ApplyInput(s, "u1", 1, 100, 0, movement.ShipLayout)
+	s, err := ApplyInput(s, "u1", 1, 100, 0, 0, movement.ShipLayout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestApplyInputMovesWithSharedFunction(t *testing.T) {
 
 func TestApplyInputValidation(t *testing.T) {
 	s := startedSim(t)
-	s, _ = ApplyInput(s, "u1", 5, 0, 0, movement.ShipLayout)
+	s, _ = ApplyInput(s, "u1", 5, 0, 0, 0, movement.ShipLayout)
 	cases := []struct {
 		user   string
 		seq    int64
@@ -59,8 +59,11 @@ func TestApplyInputValidation(t *testing.T) {
 		{"u1", 6, 101, 0, ErrBadInput},
 		{"u1", 6, 0, -101, ErrBadInput},
 	}
+	if _, err := ApplyInput(s, "u1", 6, 0, 0, 316, movement.ShipLayout); !errors.Is(err, ErrBadInput) {
+		t.Errorf("look out of range: err = %v", err)
+	}
 	for _, c := range cases {
-		if _, err := ApplyInput(s, c.user, c.seq, c.ix, c.iz, movement.ShipLayout); !errors.Is(err, c.want) {
+		if _, err := ApplyInput(s, c.user, c.seq, c.ix, c.iz, 0, movement.ShipLayout); !errors.Is(err, c.want) {
 			t.Errorf("%+v: err = %v", c, err)
 		}
 	}
@@ -72,19 +75,19 @@ func TestInputTokensStopSpeedHacks(t *testing.T) {
 	seq := int64(0)
 	for i := 0; i < InputTokenMax; i++ {
 		seq++
-		if s, err = ApplyInput(s, "u1", seq, 100, 0, movement.ShipLayout); err != nil {
+		if s, err = ApplyInput(s, "u1", seq, 100, 0, 0, movement.ShipLayout); err != nil {
 			t.Fatalf("input %d: %v", i, err)
 		}
 	}
 	seq++
-	if _, err = ApplyInput(s, "u1", seq, 100, 0, movement.ShipLayout); !errors.Is(err, ErrInputFlood) {
+	if _, err = ApplyInput(s, "u1", seq, 100, 0, 0, movement.ShipLayout); !errors.Is(err, ErrInputFlood) {
 		t.Fatalf("err = %v", err)
 	}
 	s = AdvanceTick(s)
 	if s.Tick != 1 {
 		t.Fatal("tick not advanced")
 	}
-	if _, err = ApplyInput(s, "u1", seq, 100, 0, movement.ShipLayout); err != nil {
+	if _, err = ApplyInput(s, "u1", seq, 100, 0, 0, movement.ShipLayout); err != nil {
 		t.Fatalf("after refill: %v", err)
 	}
 }
@@ -106,5 +109,20 @@ func TestRemovePlayer(t *testing.T) {
 	}
 	if got := RemovePlayer(s, "nobody"); len(got.Players) != 1 {
 		t.Fatal("removing unknown changed sim")
+	}
+}
+
+func TestApplyInputStoresLook(t *testing.T) {
+	s, err := ApplyInput(startedSim(t), "u1", 1, 0, 0, -157, movement.ShipLayout)
+	if err != nil || s.Players[0].Look != -1.57 {
+		t.Fatalf("look = %v, %v", s.Players[0].Look, err)
+	}
+}
+
+func TestResetInputSeq(t *testing.T) {
+	s, _ := ApplyInput(startedSim(t), "u1", 50, 0, 0, 0, movement.ShipLayout)
+	s = ResetInputSeq(s, "u1")
+	if _, err := ApplyInput(s, "u1", 1, 0, 0, 0, movement.ShipLayout); err != nil {
+		t.Fatalf("seq 1 after reset: %v", err)
 	}
 }

@@ -6,10 +6,12 @@ import {
   Rpc,
   encodeInputMove,
   parseGameError,
+  parseGameRole,
   parseGameStarted,
   parseLobbyState,
   parseSnapshot,
   type GameError,
+  type GameRole,
   type LobbyPlayer,
   type LobbyState,
   type Snapshot,
@@ -22,6 +24,7 @@ export interface RoomEvents {
   onError?(error: GameError): void;
   onDisconnect?(): void;
   onSnapshot?(snapshot: Snapshot): void;
+  onRole?(role: GameRole): void;
 }
 
 export type RoomResult = { ok: true; room: Room } | { ok: false; message: string };
@@ -43,6 +46,8 @@ export class Room {
   started = false;
   /** Players in slot order, from GAME_STARTED. */
   slots: LobbyPlayer[] = [];
+  /** My secret role, from GAME_ROLE (null until it arrives). */
+  role: GameRole | null = null;
   private left = false;
 
   constructor(
@@ -74,6 +79,13 @@ export class Room {
         this.events.onGameStarted?.();
         return;
       }
+      case OpCode.GAME_ROLE: {
+        const role = parseGameRole(d.data);
+        if (!role) return console.warn("bad GAME_ROLE payload");
+        this.role = role;
+        this.events.onRole?.(role);
+        return;
+      }
       case OpCode.STATE_SNAPSHOT: {
         const snap = parseSnapshot(d.data);
         if (snap) this.events.onSnapshot?.(snap);
@@ -88,9 +100,11 @@ export class Room {
   }
 
   /** Sends one tick of movement input. Fire-and-forget: a lost packet is corrected by reconciliation. */
-  sendInput(seq: number, ix: number, iz: number): void {
+  sendInput(seq: number, ix: number, iz: number, lookCrad: number): void {
     if (this.left) return;
-    this.conn.socket.sendMatchState(this.matchId, OpCode.INPUT_MOVE, encodeInputMove(seq, ix, iz)).catch(() => {});
+    this.conn.socket
+      .sendMatchState(this.matchId, OpCode.INPUT_MOVE, encodeInputMove(seq, ix, iz, lookCrad))
+      .catch(() => {});
   }
 
   /** My slot index, or -1 if not in the started game. */
@@ -98,8 +112,10 @@ export class Room {
     return this.slots.findIndex((p) => p.id === this.myUserId);
   }
 
-  requestStart(): Promise<void> {
-    return this.conn.socket.sendMatchState(this.matchId, OpCode.GAME_START, "");
+  /** Asks the server to start. `forceSaboteur` is honoured by dev servers only (R11). */
+  requestStart(forceSaboteur?: string): Promise<void> {
+    const body = forceSaboteur ? JSON.stringify({ saboteur: forceSaboteur }) : "";
+    return this.conn.socket.sendMatchState(this.matchId, OpCode.GAME_START, body);
   }
 
   async leave(): Promise<void> {

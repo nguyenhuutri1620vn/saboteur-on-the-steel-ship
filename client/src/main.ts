@@ -14,7 +14,9 @@ import { createNetDriver } from "./game/netDriver";
 import { mountEnterScreen } from "./ui/enterScreen";
 import { mountLobbyMenu } from "./ui/lobbyMenu";
 import { loadName, saveName } from "./ui/nameStore";
+import { showRoleReveal } from "./ui/roleReveal";
 import { mountRoomScreen } from "./ui/roomScreen";
+import type { GameRole } from "./shared/protocol";
 
 function safeLocalStorage(): Storage | null {
   try {
@@ -76,6 +78,12 @@ function showLobbyMenu(root: HTMLElement, conn: Connection): void {
   });
 }
 
+/** Dev only (R11): `?saboteur=me` on the host's URL forces the host to be the saboteur. */
+function devForcedSaboteur(room: Room): string | undefined {
+  const me = import.meta.env.DEV && new URLSearchParams(window.location.search).get("saboteur") === "me";
+  return me ? room.myUserId : undefined;
+}
+
 function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
   const leaveRoom = () => {
     void room.leave();
@@ -89,13 +97,23 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
     reload: () => window.location.reload(),
     started: () => {
       unmount();
-      const game = enterGame(root, createNetDriver(room), leaveRoom);
+      let hideReveal = () => {};
+      const game = enterGame(root, createNetDriver(room), () => {
+        hideReveal();
+        leaveRoom();
+      });
+      const reveal = (role: GameRole) => {
+        const names = role.teammates.map((id) => room.slots.find((p) => p.id === id)?.name ?? "?");
+        hideReveal = showRoleReveal(root, role, names);
+      };
       room.events = {
         ...room.events,
+        onRole: reveal,
         onDisconnect: () => game.setBanner("Disconnected from the game server. Tap Leave, then reload."),
       };
+      if (room.role) reveal(room.role);
     },
-  });
+  }, devForcedSaboteur(room));
 }
 
 const sandbox = import.meta.env.DEV && new URLSearchParams(window.location.search).has("sandbox");

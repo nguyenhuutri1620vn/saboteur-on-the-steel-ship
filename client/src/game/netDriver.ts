@@ -21,10 +21,8 @@ export function createNetDriver(room: Room): GameDriver {
   const clock = new ServerClock(1000 / GameConfig.tickHz);
   let prev: MoveState = predictor.state;
   let lastTick = 0;
-  let snapshots = 0;
 
   const onSnapshot = (snap: Snapshot) => {
-    snapshots++;
     lastTick = snap.tick;
     clock.onSnapshot(snap.tick, performance.now());
     const others = [];
@@ -38,10 +36,10 @@ export function createNetDriver(room: Room): GameDriver {
   room.events = { ...room.events, onSnapshot };
 
   return {
-    tick(ix, iz) {
+    tick(ix, iz, lookCrad) {
       prev = predictor.state;
       const packet = predictor.apply(ix, iz);
-      room.sendInput(packet.seq, packet.ix, packet.iz);
+      room.sendInput(packet.seq, packet.ix, packet.iz, lookCrad);
     },
     me: (alpha) => blend(prev, predictor.state, alpha),
     others(nowMs) {
@@ -54,7 +52,7 @@ export function createNetDriver(room: Room): GameDriver {
       return out;
     },
     debug: () =>
-      `tick ${lastTick} · snaps ${snapshots} · pending ${predictor.pending} · corrections ${predictor.corrections}`,
+      `tick ${lastTick} · visible ${buffer.slots().length} · pending ${predictor.pending} · corrections ${predictor.corrections}`,
     dispose() {
       room.events = { ...room.events, onSnapshot: undefined };
     },
