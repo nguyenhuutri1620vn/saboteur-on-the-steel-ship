@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@heroiclabs/nakama-js": "2.8.0",
+    "nipplejs": "1.0.4",
     "three": "0.187.0"
   },
   "devDependencies": {
