@@ -32,9 +32,28 @@ export interface Transition {
   arrive: [number, number];
 }
 
+/** A place where a task (step) is done. */
+export interface Station {
+  id: string;
+  task: string;
+  level: string;
+  pos: [number, number];
+}
+
+/** Visual-only box (no collision), e.g. the funnel on the bridge roof. */
+export interface Decor {
+  box: Rect;
+  y0: number;
+  h: number;
+  kind: string;
+}
+
 export interface Layout {
   version: number;
   playerRadius: number;
+  stationRadius: number;
+  stations: Station[];
+  decor: Decor[];
   levels: Level[];
   spaces: Space[];
   transitions: Transition[];

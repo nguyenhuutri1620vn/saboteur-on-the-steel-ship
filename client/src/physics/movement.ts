@@ -30,10 +30,10 @@ export function snapMm(v: number): number {
   return Math.floor(v * 1000 + 0.5) / 1000;
 }
 
-export function stepMovement(s: MoveState, input: MoveInput, dt: number, layout: Layout): MoveState {
+export function stepMovement(s: MoveState, input: MoveInput, dt: number, layout: Layout, speedScale = 1): MoveState {
   const mag = Math.sqrt(input.x * input.x + input.z * input.z);
   if (mag < GameConfig.stickDeadzone) return s;
-  const speed = mag < GameConfig.runThreshold ? GameConfig.walkSpeed : GameConfig.runSpeed;
+  const speed = (mag < GameConfig.runThreshold ? GameConfig.walkSpeed : GameConfig.runSpeed) * speedScale;
   const dx = (input.x / mag) * speed * dt;
   const dz = (input.z / mag) * speed * dt;
   const heading = Math.atan2(dz, dx);

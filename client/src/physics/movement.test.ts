@@ -10,6 +10,9 @@ const r = SHIP_LAYOUT.playerRadius;
 const box: Layout = {
   version: 1,
   playerRadius: 0.35,
+  stationRadius: 1.5,
+  stations: [],
+  decor: [],
   levels: [
     {
       id: "a",
@@ -46,6 +49,10 @@ describe("stepMovement", () => {
   it("walks below the run threshold and runs above it", () => {
     expect(stepMovement(at(-3, -3), { x: 0.5, z: 0 }, dt, box).x).toBeCloseTo(-3 + GameConfig.walkSpeed * dt);
     expect(stepMovement(at(-3, -3), { x: 1, z: 0 }, dt, box).x).toBeCloseTo(-3 + GameConfig.runSpeed * dt);
+  });
+
+  it("scales speed (carrying a shell)", () => {
+    expect(stepMovement(at(-3, -3), { x: 1, z: 0 }, dt, box, 0.5).x).toBeCloseTo(-3 + GameConfig.runSpeed * 0.5 * dt, 2);
   });
 
   it("normalizes diagonal input so it is not faster", () => {
@@ -100,6 +107,14 @@ describe("ship layout", () => {
       const cz = Math.max(z0, Math.min(z, z1));
       return Math.hypot(x - cx, z - cz) >= r;
     });
+
+  it("every station is reachable: in a space, clear of walls", () => {
+    expect(SHIP_LAYOUT.stations.map((s) => s.task).sort()).toEqual(["T01", "T04", "T08", "T08", "T08", "T10", "T10"]);
+    for (const st of SHIP_LAYOUT.stations) {
+      expect(clear(st.level, ...st.pos), st.id).toBe(true);
+      expect(spaceAt(SHIP_LAYOUT, st.level, ...st.pos), st.id).not.toBeNull();
+    }
+  });
 
   it("spawns are on the bridge and clear of walls", () => {
     expect(SHIP_LAYOUT.spawns.length).toBeGreaterThanOrEqual(10);

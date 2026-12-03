@@ -41,14 +41,24 @@ type Transition struct {
 	Arrive [2]float64 `json:"arrive"`
 }
 
+// Station is where a task (step) is done.
+type Station struct {
+	ID    string     `json:"id"`
+	Task  string     `json:"task"`
+	Level string     `json:"level"`
+	Pos   [2]float64 `json:"pos"`
+}
+
 // Layout is the shared ship layout.
 type Layout struct {
-	Version      int          `json:"version"`
-	PlayerRadius float64      `json:"playerRadius"`
-	Levels       []Level      `json:"levels"`
-	Spaces       []Space      `json:"spaces"`
-	Transitions  []Transition `json:"transitions"`
-	Spawns       [][2]float64 `json:"spawns"`
+	Version       int          `json:"version"`
+	PlayerRadius  float64      `json:"playerRadius"`
+	StationRadius float64      `json:"stationRadius"`
+	Stations      []Station    `json:"stations"`
+	Levels        []Level      `json:"levels"`
+	Spaces        []Space      `json:"spaces"`
+	Transitions   []Transition `json:"transitions"`
+	Spawns        [][2]float64 `json:"spawns"`
 }
 
 // shipLayoutJSON is a copy of client/src/shared/shipLayout.json (TestLayoutMatchesClient).
@@ -87,6 +97,16 @@ func (l *Layout) FindLevel(id string) *Level {
 	for i := range l.Levels {
 		if l.Levels[i].ID == id {
 			return &l.Levels[i]
+		}
+	}
+	return nil
+}
+
+// FindStation returns the station with the given id, or nil.
+func (l *Layout) FindStation(id string) *Station {
+	for i := range l.Stations {
+		if l.Stations[i].ID == id {
+			return &l.Stations[i]
 		}
 	}
 	return nil

@@ -70,6 +70,19 @@
     { "id": "pipe-corridor-down", "kind": "stairs", "from": "deck", "rect": [-25.6, 3.2, -24.2, 4.6], "to": "hold", "arrive": [-26.2, 3.8] },
     { "id": "pipe-corridor-up", "kind": "stairs", "from": "hold", "rect": [-28.0, 3.2, -27.2, 4.4], "to": "deck", "arrive": [-24.9, 2.4] }
   ],
+  "stationRadius": 1.5,
+  "stations": [
+    { "id": "crows-nest", "task": "T01", "level": "deck", "pos": [-1.5, 1.3] },
+    { "id": "furnace", "task": "T04", "level": "deck", "pos": [-19.3, 0.0] },
+    { "id": "crate-a", "task": "T08", "level": "hold", "pos": [15.25, -4.0] },
+    { "id": "crate-b", "task": "T08", "level": "hold", "pos": [-15.25, 3.0] },
+    { "id": "crate-c", "task": "T08", "level": "hold", "pos": [8.25, 4.0] },
+    { "id": "ammo-store", "task": "T10", "level": "hold", "pos": [23.0, 2.5] },
+    { "id": "bow-turret", "task": "T10", "level": "deck", "pos": [19.4, 0.0] }
+  ],
+  "decor": [
+    { "box": [-23.0, -1.0, -21.0, 1.0], "y0": 3.0, "h": 4.0, "kind": "funnel" }
+  ],
   "spawns": [
     [-12.0, -2.5], [-11.0, -2.5], [-10.0, -2.5],
     [-12.0, 2.5], [-11.0, 2.5], [-10.0, 2.5],

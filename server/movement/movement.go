@@ -39,6 +39,12 @@ func SnapMm(v float64) float64 {
 // Step is the Go port of stepMovement in client/src/physics/movement.ts.
 // Keep the two line-by-line identical. Every a*b+c is written as float64(a*b)+c.
 func Step(s State, in Input, dt float64, layout *Layout) State {
+	return StepScaled(s, in, dt, layout, 1)
+}
+
+// StepScaled is Step with a speed multiplier (e.g. 0.6 while carrying a shell),
+// matching stepMovement's speedScale argument.
+func StepScaled(s State, in Input, dt float64, layout *Layout, speedScale float64) State {
 	mag := math.Sqrt(float64(in.X*in.X) + float64(in.Z*in.Z))
 	if mag < StickDeadzone {
 		return s
@@ -47,6 +53,7 @@ func Step(s State, in Input, dt float64, layout *Layout) State {
 	if mag < RunThreshold {
 		speed = WalkSpeed
 	}
+	speed *= speedScale
 	dx := in.X / mag * speed * dt
 	dz := in.Z / mag * speed * dt
 	heading := math.Atan2(dz, dx)
