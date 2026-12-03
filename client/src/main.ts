@@ -7,6 +7,7 @@ import { createRoom, joinRoom, type Room } from "./net/room";
 import type { Connection } from "./net/connection";
 import { createScene } from "./render/scene";
 import { tryCreate } from "./render/tryCreate";
+import { startLocalGame } from "./game/localGame";
 import { mountEnterScreen } from "./ui/enterScreen";
 import { mountLobbyMenu } from "./ui/lobbyMenu";
 import { loadName, saveName } from "./ui/nameStore";
@@ -31,7 +32,23 @@ if (!app) throw new Error("#app not found");
 
 const canvas = document.createElement("canvas");
 app.append(canvas);
-const scene = tryCreate(() => createScene(canvas));
+let menuScene = tryCreate(() => createScene(canvas));
+const webglOk = menuScene !== null;
+
+/** Swaps the title-screen scene for the game; returns to the menu scene on exit. */
+function enterGame(root: HTMLElement, spawnIndex: number, onExit: () => void): void {
+  menuScene?.dispose();
+  menuScene = null;
+  canvas.hidden = true;
+  startLocalGame(root, {
+    spawnIndex,
+    onExit: () => {
+      canvas.hidden = false;
+      menuScene = tryCreate(() => createScene(canvas));
+      onExit();
+    },
+  });
+}
 
 const cfg = loadNetConfig(import.meta.env, window.location.hostname);
 const deviceId = devDeviceId(
@@ -60,17 +77,31 @@ function showLobbyMenu(root: HTMLElement, conn: Connection): void {
 }
 
 function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
+  const leaveRoom = () => {
+    void room.leave();
+    showLobbyMenu(root, conn);
+  };
   const unmount = mountRoomScreen(root, room, {
     leave: () => {
       unmount();
-      void room.leave();
-      showLobbyMenu(root, conn);
+      leaveRoom();
     },
     reload: () => window.location.reload(),
+    started: () => {
+      unmount();
+      const me = room.lastState?.players.findIndex((p) => p.id === room.myUserId) ?? 0;
+      enterGame(root, Math.max(me, 0), leaveRoom);
+    },
   });
 }
 
-mountEnterScreen(app, () => connect(cfg, deviceId), {
-  fatal: scene ? undefined : "This device or browser cannot run 3D (WebGL). Try Chrome or Safari.",
-  onConnected: (conn) => showLobbyMenu(app, conn),
-});
+const sandbox = import.meta.env.DEV && new URLSearchParams(window.location.search).has("sandbox");
+if (sandbox && webglOk) {
+  // Dev only: walk the ship without a server (movement testing on phones).
+  enterGame(app, 0, () => window.location.reload());
+} else {
+  mountEnterScreen(app, () => connect(cfg, deviceId), {
+    fatal: webglOk ? undefined : "This device or browser cannot run 3D (WebGL). Try Chrome or Safari.",
+    onConnected: (conn) => showLobbyMenu(app, conn),
+  });
+}

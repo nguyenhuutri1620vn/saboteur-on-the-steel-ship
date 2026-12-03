@@ -38,6 +38,7 @@ Every library and service must be **free**. Do not add paid dependencies or SaaS
 │   └── src/
 │       ├── main.ts          # bootstrap, "Enter game" button (unlocks audio/mic on iOS)
 │       ├── core/            # game loop, time, events
+│       ├── game/            # in-match orchestration (wires input, simulation, rendering)
 │       ├── render/          # scene, third-person camera, lighting, vision cone
 │       ├── physics/         # shared 2D movement + collision (mirrors server/movement)
 │       ├── input/           # nipplejs joystick, camera swipe, desktop keyboard
@@ -74,6 +75,7 @@ curl -s "http://127.0.0.1:7350/v2/rpc/healthcheck?http_key=defaulthttpkey&unwrap
 cd client && npx npm@11 install && npm run dev -- --host
 # Desktop: http://localhost:5180. Phone on the same Wi-Fi: http://<mac-lan-ip>:5180
 # Several players on one computer (dev builds only): open tabs with ?player=1, ?player=2, ...
+# Walk the ship without a server (dev builds only): http://localhost:5180/?sandbox=1
 # Dev mode (STEELMUTINY_DEV_MODE=true in infra/nakama/local.yml) lets a room start with 2 players.
 # (fixed port, strictPort: Vite fails instead of silently switching). The client reaches Nakama on the same host.
 

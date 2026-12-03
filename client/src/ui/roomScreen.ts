@@ -5,6 +5,8 @@ import { roomViewModel } from "./roomView";
 export interface RoomScreenActions {
   leave(): void;
   reload(): void;
+  /** The host started the game: the caller swaps this screen for the game. */
+  started(): void;
 }
 
 /** The room (pre-game) screen: invite code, player list, Start / Leave. Returns an unmount function. */
@@ -55,13 +57,7 @@ export function mountRoomScreen(root: HTMLElement, room: Room, actions: RoomScre
     start.disabled = !v.canStart;
   };
 
-  const showStarted = () => {
-    panel.replaceChildren(
-      el("h2", { textContent: "Voyage starting…" }),
-      el("p", { className: "muted", textContent: "The ship is not built yet (milestone M2). Hang tight, sailor." }),
-      el("button", { type: "button", textContent: "Leave", onclick: () => actions.leave() }),
-    );
-  };
+  const showStarted = () => actions.started();
 
   room.events = {
     onLobbyState: render,
@@ -88,7 +84,7 @@ export function mountRoomScreen(root: HTMLElement, room: Room, actions: RoomScre
   });
   leave.addEventListener("click", () => actions.leave());
 
-  if (room.started) showStarted();
+  if (room.started) queueMicrotask(showStarted);
   else render();
   return () => {
     room.events = {};
