@@ -3,8 +3,10 @@ import { loadNetConfig } from "./net/config";
 import { connect } from "./net/connection";
 import { getOrCreateDeviceId } from "./net/deviceId";
 import { devDeviceId } from "./net/devPlayer";
-import { createRoom, joinRoom, type Room } from "./net/room";
+import { createRoom, joinById, joinRoom, type Room } from "./net/room";
+import { clearResume, loadResume, saveResume } from "./net/resumeStore";
 import type { Connection } from "./net/connection";
+import { keepScreenOn, vibrate } from "./core/device";
 import { createScene } from "./render/scene";
 import { tryCreate } from "./render/tryCreate";
 import type { GameDriver } from "./game/driver";
@@ -28,11 +30,23 @@ function safeLocalStorage(): Storage | null {
   }
 }
 
+function safeSessionStorage(): Storage | null {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
 function makeId(): string {
   return typeof crypto.randomUUID === "function"
     ? crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
+
+// iOS Safari ignores user-scalable=no; its proprietary gesture events still let a page
+// block pinch zoom (a two-finger joystick + camera drag would otherwise zoom the page).
+document.addEventListener("gesturestart", (e) => e.preventDefault());
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("#app not found");
@@ -91,8 +105,21 @@ function devForcedSaboteur(room: Room): string | undefined {
   return me ? room.myUserId : undefined;
 }
 
+/** After a reload, rejoin the room this tab was in (R10); otherwise show the menu. */
+async function resumeOrMenu(root: HTMLElement, conn: Connection): Promise<void> {
+  const saved = loadResume(safeSessionStorage());
+  if (saved) {
+    const res = await joinById(conn, saved.matchId, saved.name);
+    if (res.ok) return showRoom(root, conn, res.room);
+    clearResume(safeSessionStorage());
+  }
+  showLobbyMenu(root, conn);
+}
+
 function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
+  saveResume(safeSessionStorage(), { matchId: room.matchId, name: room.myName });
   const leaveRoom = () => {
+    clearResume(safeSessionStorage());
     void room.leave();
     showLobbyMenu(root, conn);
   };
@@ -124,10 +151,21 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
         fix: (station) => room.sendFix(station),
         valve: (station, hold) => room.sendValve(station, hold),
       };
+      // Phone life support for the match: screen stays on, and a socket that iOS killed
+      // in the background is noticed (watchdog) instead of leaving the game frozen.
+      const releaseScreen = keepScreenOn(navigator, document);
+      const checkAlive = () => {
+        if (document.visibilityState === "visible") room.checkAlive();
+      };
+      const watchdog = window.setInterval(checkAlive, 1000);
+      document.addEventListener("visibilitychange", checkAlive);
       const game = enterGame(
         root,
         createNetDriver(room),
         () => {
+          releaseScreen();
+          window.clearInterval(watchdog);
+          document.removeEventListener("visibilitychange", checkAlive);
           hideReveal();
           hideResults();
           closeMeeting();
@@ -136,12 +174,16 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
         },
         link,
       );
+      let revealed = false;
       const reveal = (role: GameRole) => {
+        game.setRole(role.role);
+        if (revealed) return; // a rejoin resends GAME_ROLE: do not pop the card again
+        revealed = true;
         const names = role.teammates.map((id) => room.slots.find((p) => p.id === id)?.name ?? "?");
         hideReveal = showRoleReveal(root, role, names);
-        game.setRole(role.role);
       };
       const killed = () => {
+        vibrate(navigator, [120, 60, 120]);
         game.setGhost();
         game.setBanner("You were eliminated. As a ghost you can still do tasks.");
         window.setTimeout(() => game.setBanner(null), 5000);
@@ -153,6 +195,7 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
           return;
         }
         game.setMeeting(true);
+        if (!meeting) vibrate(navigator, 200);
         if (!meeting) meeting = mountMeeting(root, room.slots, room.mySlot, (slot) => room.sendVote(slot));
         meeting.update(ms);
       };
@@ -174,7 +217,15 @@ function showRoom(root: HTMLElement, conn: Connection, room: Room): void {
             game.exit();
           });
         },
-        onDisconnect: () => game.setBanner("Disconnected from the game server. Tap Leave, then reload."),
+        onReconnecting: () => game.setBanner("Connection lost. Reconnecting…"),
+        onResumed: (inGame) => {
+          game.setBanner(null);
+          if (inGame) return;
+          // The match ended while I was away: back to the room (now in the lobby phase).
+          afterGame = () => showRoom(root, conn, room);
+          game.exit();
+        },
+        onDisconnect: () => game.setBanner("Lost the connection to the game. Tap Leave to return to the menu."),
       };
       if (room.role) reveal(room.role);
       if (room.taskState) game.setTaskState(room.taskState);
@@ -193,6 +244,6 @@ if (sandbox && webglOk) {
 } else {
   mountEnterScreen(app, () => connect(cfg, deviceId), {
     fatal: webglOk ? undefined : "This device or browser cannot run 3D (WebGL). Try Chrome or Safari.",
-    onConnected: (conn) => showLobbyMenu(app, conn),
+    onConnected: (conn) => void resumeOrMenu(app, conn),
   });
 }

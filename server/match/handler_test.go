@@ -170,7 +170,7 @@ func TestJoinBroadcastsLobbyState(t *testing.T) {
 	if ls.Code != "ABC234" || ls.Phase != "lobby" || ls.HostID != "u1" || ls.MinPlayers != 2 || ls.MaxPlayers != 10 {
 		t.Fatalf("lobby = %+v", ls)
 	}
-	if len(ls.Players) != 2 || ls.Players[1] != (protocol.LobbyPlayer{ID: "u2", Name: "Bob"}) {
+	if len(ls.Players) != 2 || ls.Players[1] != (protocol.LobbyPlayer{ID: "u2", Name: "Bob", Connected: true}) {
 		t.Fatalf("players = %+v", ls.Players)
 	}
 }
@@ -423,10 +423,17 @@ func TestInputDroppedBeforeStartAndWhenMalformed(t *testing.T) {
 	}
 }
 
-func TestLeaverRemovedFromSnapshots(t *testing.T) {
+// waitOutReconnect runs the loop until the reconnect window (R10) has expired.
+func waitOutReconnect(r *room) {
+	for i := 0; i <= rules.ReconnectTicks; i++ {
+		r.loop()
+	}
+}
+
+func TestLeaverRemovedFromSnapshotsAfterReconnectWindow(t *testing.T) {
 	r := roomOf(t, 4) // Ann saboteur + 3 sailors, so one leaving does not end the match
 	r.leave(bob)
-	r.loop()
+	waitOutReconnect(r)
 	snaps := snapshotsTo(r.d, "s1")
 	last := snaps[len(snaps)-1]
 	for i := 0; i < int(last[2]); i++ {
@@ -442,10 +449,82 @@ func TestLeaverRemovedFromSnapshots(t *testing.T) {
 func TestOnlySailorLeavingGivesSaboteursTheWin(t *testing.T) {
 	r := startedRoom(t)
 	r.leave(bob)
+	waitOutReconnect(r)
 	var over protocol.GameOver
 	_ = json.Unmarshal(r.d.last(protocol.OpGameOver).data, &over)
 	if over.Winner != "saboteurs" || over.Reason != "parity" {
 		t.Fatalf("over = %+v", over)
+	}
+}
+
+func TestDisconnectKeepsSlotForReconnectWindow(t *testing.T) {
+	r := roomOf(t, 4)
+	r.leave(bob)
+	ls := r.lobby()
+	if len(ls.Players) != 4 || ls.Players[1].Connected {
+		t.Fatalf("slot not kept as disconnected: %+v", ls.Players)
+	}
+	for i := 0; i < rules.ReconnectTicks-2; i++ {
+		r.loop()
+	}
+	// Still in the world: the others keep seeing the standing character.
+	snaps := snapshotsTo(r.d, "s1")
+	last := snaps[len(snaps)-1]
+	found := false
+	for i := 0; i < int(last[2]); i++ {
+		found = found || last[3+i*protocol.SnapshotEntryLen] == 1
+	}
+	if !found {
+		t.Fatalf("disconnected player vanished early: %v", last)
+	}
+	if r.d.last(protocol.OpGameOver) != nil || r.state.(*roomState).dead["u2"] {
+		t.Fatal("disconnect eliminated the player inside the window")
+	}
+}
+
+func TestReconnectInsideWindowCatchesUp(t *testing.T) {
+	r := roomOf(t, 4)
+	r.leave(bob)
+	for i := 0; i < 100; i++ {
+		r.loop()
+	}
+	bob2 := fakePresence{"u2", "s2b"}
+	r.join(bob2, "")
+	roleOf(t, r.d, "s2b")
+	lastTaskState(t, r.d, "s2b")
+	if ls := r.lobby(); !ls.Players[1].Connected {
+		t.Fatalf("not connected after rejoin: %+v", ls.Players)
+	}
+	waitOutReconnect(r)
+	if r.state.(*roomState).dead["u2"] || len(r.lobby().Players) != 4 {
+		t.Fatal("rejoined player was still expired")
+	}
+}
+
+func TestRejoinAfterDropKeepsSlotNames(t *testing.T) {
+	r := roomOf(t, 4)
+	r.leave(bob)
+	waitOutReconnect(r) // Bob (slot 1) is dropped; Cid stays slot 2
+	cid2 := fakePresence{cid.user, "s3b"}
+	r.leave(cid)
+	r.join(cid2, "")
+	var gs protocol.GameStarted
+	_ = json.Unmarshal(r.d.last(protocol.OpGameStarted).data, &gs)
+	if len(gs.Players) != 4 || gs.Players[2].Name != "Cid" {
+		t.Fatalf("slot list changed: %+v", gs.Players)
+	}
+}
+
+func TestGameOverDropsDisconnectedPlayers(t *testing.T) {
+	r := roomOf(t, 3) // Ann saboteur, Bob + Cid sailors
+	r.leave(cid)
+	endGame(nopLogger{}, r.d, r.state.(*roomState), rules.GameOver{Winner: "sailors", Reason: "test"})
+	ls := r.lobby()
+	if ls.Phase != "lobby" || len(ls.Players) != 2 {
+		t.Fatalf("disconnected player kept in the lobby: %+v", ls)
+	}
+	if ok, reason := r.attempt(fakePresence{"u9", "s9"}, "Eve"); !ok {
+		t.Fatalf("room not open after game over: %s", reason)
 	}
 }
 

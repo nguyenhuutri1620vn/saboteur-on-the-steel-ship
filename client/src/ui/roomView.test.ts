@@ -8,7 +8,7 @@ const base: LobbyState = {
   hostId: "u1",
   minPlayers: 2,
   maxPlayers: 10,
-  players: [{ id: "u1", name: "Ann" }],
+  players: [{ id: "u1", name: "Ann", connected: true }],
 };
 
 describe("roomViewModel", () => {
@@ -20,12 +20,12 @@ describe("roomViewModel", () => {
   });
 
   it("host can start with enough players", () => {
-    const s = { ...base, players: [...base.players, { id: "u2", name: "Bob" }] };
+    const s = { ...base, players: [...base.players, { id: "u2", name: "Bob", connected: true }] };
     expect(roomViewModel(s, "u1")).toMatchObject({ canStart: true });
   });
 
   it("guest never can start", () => {
-    const s = { ...base, players: [...base.players, { id: "u2", name: "Bob" }] };
+    const s = { ...base, players: [...base.players, { id: "u2", name: "Bob", connected: true }] };
     const v = roomViewModel(s, "u2");
     expect(v).toMatchObject({ isHost: false, canStart: false, hint: "Waiting for the host to start" });
     expect(v.players[1]).toEqual({ name: "Bob", isHost: false, isMe: true });
@@ -36,7 +36,7 @@ describe("roomViewModel", () => {
   });
 
   it("cannot start once started", () => {
-    const s: LobbyState = { ...base, phase: "started", players: [...base.players, { id: "u2", name: "Bob" }] };
+    const s: LobbyState = { ...base, phase: "started", players: [...base.players, { id: "u2", name: "Bob", connected: true }] };
     expect(roomViewModel(s, "u1").canStart).toBe(false);
   });
 });

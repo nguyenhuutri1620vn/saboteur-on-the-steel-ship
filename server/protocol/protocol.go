@@ -55,6 +55,8 @@ const (
 type LobbyPlayer struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Connected is false while a player is inside the reconnect window (R10).
+	Connected bool `json:"connected"`
 }
 
 // LobbyState is the STATE_LOBBY payload.

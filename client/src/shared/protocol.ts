@@ -43,6 +43,8 @@ export type Phase = "lobby" | "started";
 export interface LobbyPlayer {
   id: string;
   name: string;
+  /** False while the player is inside the reconnect window (R10). */
+  connected: boolean;
 }
 
 export interface LobbyState {
@@ -138,7 +140,7 @@ export function parseGameStarted(bytes: Uint8Array): GameStarted | null {
   const players: LobbyPlayer[] = [];
   for (const p of v.players) {
     if (!isRecord(p) || !isString(p.id) || !isString(p.name)) return null;
-    players.push({ id: p.id, name: p.name });
+    players.push({ id: p.id, name: p.name, connected: p.connected !== false });
   }
   return { players };
 }
@@ -180,7 +182,7 @@ export function parseLobbyState(bytes: Uint8Array): LobbyState | null {
   const list: LobbyPlayer[] = [];
   for (const p of players) {
     if (!isRecord(p) || !isString(p.id) || !isString(p.name)) return null;
-    list.push({ id: p.id, name: p.name });
+    list.push({ id: p.id, name: p.name, connected: p.connected !== false });
   }
   return { code, phase, hostId, minPlayers, maxPlayers, players: list };
 }

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -164,4 +165,43 @@ func Start(l Lobby, userID string) (Lobby, error) {
 	}
 	l.Phase = PhaseStarted
 	return l, nil
+}
+
+// ReconnectTicks is how long a player who drops mid-match keeps their slot (R10: 30 s).
+const ReconnectTicks = 30 * 20
+
+// Disconnect marks a player's session as gone mid-match while keeping their slot, so
+// they can rejoin (R10). Only their current session counts, like Leave.
+func Disconnect(l Lobby, userID, sessionID string) (Lobby, bool) {
+	i := l.indexOf(userID)
+	if i < 0 || sessionID == "" || l.Players[i].SessionID != sessionID {
+		return l, false
+	}
+	players := l.copyPlayers()
+	players[i].SessionID = ""
+	return l.withPlayers(players), true
+}
+
+// DropDisconnected removes every player without a session (used when the room
+// returns to the lobby, and when a reconnect window expires).
+func DropDisconnected(l Lobby) Lobby {
+	for _, p := range l.Players {
+		if p.SessionID == "" {
+			l, _ = Leave(l, p.UserID, "")
+		}
+	}
+	return l
+}
+
+// ExpiredDisconnects returns, sorted, the players whose reconnect deadline (a sim
+// tick) is at or before tick.
+func ExpiredDisconnects(deadlines map[string]int64, tick int64) []string {
+	var out []string
+	for id, until := range deadlines {
+		if tick >= until {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

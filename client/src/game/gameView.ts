@@ -96,6 +96,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   const voyage = el("div", { className: "hud-voyage" }, el("div", { className: "voyage-track" }, voyageFill), voyageText);
   const panelRoot = el("div", { className: "minigame-root" });
   const hud = el("div", { className: "hud" });
+  const rotateHint = el("div", { className: "rotate-hint", textContent: "Turn your phone sideways for a wider view" });
   const container = el("div", { className: "game" }, canvas, left, right, hud, panelRoot);
   root.append(container);
   const effects = createShipEffects(layout);
@@ -152,7 +153,13 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     exit,
     banner,
     tasks.action,
+    rotateHint,
   );
+  // Perf/net overlay: always in dev builds, in production only with ?stats=1 (phone checks
+  // against the budget: ≤ 150 draw calls, ≤ 150k triangles, 30 FPS).
+  const showStats = import.meta.env.DEV || new URLSearchParams(window.location.search).has("stats");
+  fpsLabel.hidden = !showStats;
+  netLabel.hidden = !showStats;
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -370,8 +377,9 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
       spaceLabel.textContent = SPACE_NAMES[space];
     }
     fpsFrames++;
-    if (nowMs - fpsSince >= 1000) {
-      fpsLabel.textContent = `${fpsFrames} FPS · ${renderer.info.render.calls} draws`;
+    if (showStats && nowMs - fpsSince >= 1000) {
+      const tris = Math.round(renderer.info.render.triangles / 1000);
+      fpsLabel.textContent = `${fpsFrames} FPS · ${renderer.info.render.calls} draws · ${tris}k tris`;
       netLabel.textContent = driver.debug();
       fpsFrames = 0;
       fpsSince = nowMs;

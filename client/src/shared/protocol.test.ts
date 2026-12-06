@@ -27,7 +27,7 @@ const good = {
   hostId: "u1",
   minPlayers: 2,
   maxPlayers: 10,
-  players: [{ id: "u1", name: "Ann" }],
+  players: [{ id: "u1", name: "Ann", connected: true }],
 };
 
 describe("parseLobbyState", () => {
@@ -37,7 +37,7 @@ describe("parseLobbyState", () => {
 
   it("drops unknown fields", () => {
     const parsed = parseLobbyState(enc({ ...good, players: [{ id: "u1", name: "Ann", role: "x" }], extra: 1 }));
-    expect(parsed?.players[0]).toEqual({ id: "u1", name: "Ann" });
+    expect(parsed?.players[0]).toEqual({ id: "u1", name: "Ann", connected: true });
     expect(parsed).not.toHaveProperty("extra");
   });
 
@@ -96,7 +96,7 @@ describe("snapshot and input", () => {
     expect(parseGameRole(enc({ role: "sailor" }))).toBeNull();
   });
   it("parses GAME_STARTED", () => {
-    expect(parseGameStarted(enc({ players: [{ id: "u1", name: "Ann" }] }))).toEqual({ players: [{ id: "u1", name: "Ann" }] });
+    expect(parseGameStarted(enc({ players: [{ id: "u1", name: "Ann", connected: true }] }))).toEqual({ players: [{ id: "u1", name: "Ann", connected: true }] });
     expect(parseGameStarted(enc({}))).toBeNull();
   });
 });

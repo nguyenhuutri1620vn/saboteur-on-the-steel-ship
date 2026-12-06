@@ -24,6 +24,8 @@ export interface Connection {
   client: ClientLike;
   session: Session;
   socket: SocketLike;
+  /** Needed to open a replacement socket when reconnecting (R10). */
+  useSSL: boolean;
 }
 
 export type ConnectResult =
@@ -59,7 +61,7 @@ export async function connect(
       socket.disconnect(false);
       return failure;
     }
-    return { ok: true, serverVersion: payload.version, connection: { client, session, socket } };
+    return { ok: true, serverVersion: payload.version, connection: { client, session, socket, useSSL: cfg.useSSL } };
   } catch (err) {
     console.warn("connect failed", err);
     socket?.disconnect(false);

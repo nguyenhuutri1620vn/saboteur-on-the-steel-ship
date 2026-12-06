@@ -169,3 +169,38 @@ func TestMinPlayersFor(t *testing.T) {
 		t.Fatal("MinPlayersFor wrong")
 	}
 }
+
+func TestDisconnectKeepsSlotUntilDropped(t *testing.T) {
+	l := NewLobby("ABC234", 2)
+	l, _, _ = Join(l, "u1", "s1", "Ann")
+	l, _, _ = Join(l, "u2", "s2", "Bob")
+	l, _ = Start(l, "u1")
+	if _, ok := Disconnect(l, "u2", "old"); ok {
+		t.Fatal("stale session disconnected the player")
+	}
+	l, ok := Disconnect(l, "u2", "s2")
+	if !ok || len(l.Players) != 2 || l.Players[1].SessionID != "" {
+		t.Fatalf("disconnect: %+v", l.Players)
+	}
+	if err := CanJoin(l, "u2"); err != nil {
+		t.Fatalf("member cannot rejoin: %v", err)
+	}
+	back, old, err := Join(l, "u2", "s3", "Bob")
+	if err != nil || old != "" || back.Players[1].SessionID != "s3" {
+		t.Fatalf("rejoin: %v %q", err, old)
+	}
+	dropped := DropDisconnected(l)
+	if len(dropped.Players) != 1 || dropped.Players[0].UserID != "u1" {
+		t.Fatalf("drop: %+v", dropped.Players)
+	}
+}
+
+func TestExpiredDisconnects(t *testing.T) {
+	d := map[string]int64{"b": 100, "a": 100, "c": 101}
+	if got := ExpiredDisconnects(d, 99); len(got) != 0 {
+		t.Fatalf("early: %v", got)
+	}
+	if got := ExpiredDisconnects(d, 100); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("at deadline: %v", got)
+	}
+}

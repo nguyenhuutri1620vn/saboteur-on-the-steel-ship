@@ -2,7 +2,7 @@ import type { MatchData } from "@heroiclabs/nakama-js";
 import { describe, expect, it, vi } from "vitest";
 import { OpCode } from "../shared/protocol";
 import type { ClientLike, Connection, SocketLike } from "./connection";
-import { RoomMessages, createRoom, joinRoom, roomErrorMessage } from "./room";
+import { RECONNECT_RETRY_MS, RECONNECT_WINDOW_MS, Room, STALE_MS, RoomMessages, createRoom, joinRoom, roomErrorMessage } from "./room";
 
 const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 const lobby = {
@@ -11,7 +11,7 @@ const lobby = {
   hostId: "u1",
   minPlayers: 2,
   maxPlayers: 10,
-  players: [{ id: "u1", name: "Ann" }],
+  players: [{ id: "u1", name: "Ann", connected: true }],
 };
 
 function fakeConn(opts: { rpc?: ClientLike["rpc"]; joinMatch?: SocketLike["joinMatch"] } = {}) {
@@ -33,7 +33,7 @@ function fakeConn(opts: { rpc?: ClientLike["rpc"]; joinMatch?: SocketLike["joinM
           id === "create_room" ? { payload: { matchId: "m1", code: "ABC234" } } : { payload: { matchId: "m1" } }),
     ),
   };
-  const conn: Connection = { client, session: { user_id: "u1" } as never, socket };
+  const conn: Connection = { client, session: { user_id: "u1" } as never, socket, useSSL: false };
   const push = (op: number, data: unknown, matchId = "m1") =>
     socket.onmatchdata({ match_id: matchId, op_code: op, data: enc(data) } as MatchData);
   return { conn, socket, client, push };
@@ -114,7 +114,7 @@ describe("Room", () => {
     push(12345, {});
     push(OpCode.STATE_LOBBY, lobby);
     push(OpCode.GAME_ERROR, { code: "not_host", message: "m" });
-    push(OpCode.GAME_STARTED, { players: [{ id: "u2", name: "Bob" }, { id: "u1", name: "Ann" }] });
+    push(OpCode.GAME_STARTED, { players: [{ id: "u2", name: "Bob", connected: true }, { id: "u1", name: "Ann", connected: true }] });
     expect(onLobbyState).toHaveBeenCalledTimes(1);
     expect(res.room.mySlot).toBe(1);
     expect(onError).toHaveBeenCalledWith({ code: "not_host", message: "m" });
@@ -181,7 +181,7 @@ describe("Room tasks (M5)", () => {
     const onTaskEffect = vi.fn();
     const onGameOver = vi.fn();
     room.events = { onTaskState, onVoyage, onTaskEffect, onGameOver };
-    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann" }] });
+    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann", connected: true }] });
     const ts = { tasks: [{ id: "T01", steps: [false] }], active: "", carrying: false };
     push(OpCode.TASK_STATE, ts);
     push(OpCode.STATE_VOYAGE, { percent: 25 });
@@ -217,7 +217,7 @@ describe("Room eliminations and meetings (M6)", () => {
     const onKilled = vi.fn();
     const onMeeting = vi.fn();
     room.events = { onKilled, onMeeting };
-    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann" }] });
+    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann", connected: true }] });
     push(OpCode.KILL_YOU, {});
     expect(onKilled).toHaveBeenCalled();
     expect(room.ghost).toBe(true);
@@ -245,9 +245,117 @@ describe("Room eliminations and meetings (M6)", () => {
     expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.SABOTAGE_START, '{"kind":"S01"}');
     expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.SABOTAGE_FIX, '{"station":"breakers"}');
     expect(socket.sendMatchState).toHaveBeenCalledWith("m1", OpCode.SABOTAGE_HOLD, '{"station":"valve-b","hold":false}');
-    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann" }] });
+    push(OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann", connected: true }] });
     expect(room.ghost).toBe(false);
     expect(room.sabotage.powerCut).toBe(false);
+  });
+});
+
+describe("Room reconnect (R10)", () => {
+  type Step = "ok" | "connectFails" | "joinNetErr" | "joinRejected";
+
+  /** A connection whose replacement sockets behave as `steps` says, one per attempt. */
+  function reconnectRig(steps: Step[]) {
+    const first = fakeConn();
+    const sockets: SocketLike[] = [];
+    let clock = 0;
+    const timing = { now: () => clock, sleep: async (ms: number) => void (clock += ms) };
+    first.client.createSocket = () => {
+      const step = steps[sockets.length] ?? "connectFails";
+      const s: SocketLike = {
+        connect: async () => {
+          if (step === "connectFails") throw new Error("offline");
+          return {} as never;
+        },
+        disconnect: vi.fn(),
+        joinMatch: vi.fn(async () => {
+          if (step === "joinNetErr") throw new Error("socket closed");
+          if (step === "joinRejected") throw { code: 4, message: "Game already started" };
+          return {};
+        }),
+        leaveMatch: vi.fn(async () => {}),
+        sendMatchState: vi.fn(async () => {}),
+        onmatchdata: () => {},
+        ondisconnect: () => {},
+      };
+      sockets.push(s);
+      return s;
+    };
+    const room = new Room(first.conn, "m1", "u1", "Ann", timing);
+    const events = { onReconnecting: vi.fn(), onResumed: vi.fn(), onDisconnect: vi.fn(), onGameStarted: vi.fn() };
+    room.events = events;
+    const pushOn = (s: SocketLike, op: number, data: unknown) =>
+      s.onmatchdata({ match_id: "m1", op_code: op, data: enc(data) } as MatchData);
+    pushOn(first.socket, OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann", connected: true }] });
+    events.onGameStarted.mockClear();
+    const drop = async () => {
+      first.socket.ondisconnect(new Event("close"));
+      for (let i = 0; i < 50; i++) await Promise.resolve();
+    };
+    return { room, events, sockets, drop, pushOn, conn: first.conn, timing };
+  }
+
+  it("retries until a new socket rejoins, then resumes the game in place", async () => {
+    const { room, events, sockets, drop, pushOn, conn } = reconnectRig(["connectFails", "joinNetErr", "ok"]);
+    await drop();
+    expect(events.onReconnecting).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(3);
+    expect(sockets[2]?.joinMatch).toHaveBeenCalledWith("m1", undefined, { name: "Ann" });
+    expect(conn.socket).toBe(sockets[2]);
+    const s = sockets[2]!;
+    pushOn(s, OpCode.GAME_STARTED, { players: [{ id: "u1", name: "Ann", connected: true }] });
+    pushOn(s, OpCode.STATE_LOBBY, { ...lobby, phase: "started" });
+    expect(events.onGameStarted).not.toHaveBeenCalled();
+    expect(events.onResumed).toHaveBeenCalledWith(true);
+    expect(room.started && !room.reconnecting).toBe(true);
+    room.sendBell();
+    expect(s.sendMatchState).toHaveBeenCalledWith("m1", OpCode.MEETING_BELL, "{}");
+  });
+
+  it("starts over if the new socket drops before the catch-up arrives", async () => {
+    const { events, sockets, drop, pushOn } = reconnectRig(["ok", "ok"]);
+    await drop();
+    sockets[0]!.ondisconnect(new Event("close"));
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    expect(sockets).toHaveLength(2);
+    pushOn(sockets[1]!, OpCode.STATE_LOBBY, { ...lobby, phase: "started" });
+    expect(events.onReconnecting).toHaveBeenCalledTimes(1);
+    expect(events.onResumed).toHaveBeenCalledWith(true);
+  });
+
+  it("watchdog rejoins a started match that went silent", async () => {
+    const { room, events, sockets, pushOn, timing } = reconnectRig(["ok"]);
+    room.checkAlive();
+    expect(events.onReconnecting).not.toHaveBeenCalled();
+    await timing.sleep(STALE_MS);
+    room.checkAlive();
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+    expect(events.onReconnecting).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(1);
+    pushOn(sockets[0]!, OpCode.STATE_LOBBY, { ...lobby, phase: "started" });
+    expect(events.onResumed).toHaveBeenCalledWith(true);
+  });
+
+  it("reports a match that ended while away", async () => {
+    const { room, events, sockets, drop, pushOn } = reconnectRig(["ok"]);
+    await drop();
+    pushOn(sockets[0]!, OpCode.STATE_LOBBY, lobby);
+    expect(events.onResumed).toHaveBeenCalledWith(false);
+    expect(room.started).toBe(false);
+  });
+
+  it("gives up at once when the server rejects the rejoin", async () => {
+    const { events, sockets, drop } = reconnectRig(["joinRejected", "ok"]);
+    await drop();
+    expect(sockets).toHaveLength(1);
+    expect(events.onDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives up after the reconnect window", async () => {
+    const { events, sockets, drop } = reconnectRig([]);
+    await drop();
+    expect(sockets).toHaveLength(RECONNECT_WINDOW_MS / RECONNECT_RETRY_MS);
+    expect(events.onDisconnect).toHaveBeenCalledTimes(1);
   });
 });
 

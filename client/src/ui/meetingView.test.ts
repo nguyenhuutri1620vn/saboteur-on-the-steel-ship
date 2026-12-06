@@ -3,10 +3,10 @@ import type { MeetingState } from "../shared/protocol";
 import { meetingViewModel } from "./meetingView";
 
 const slots = [
-  { id: "u1", name: "Ann" },
-  { id: "u2", name: "Bob" },
-  { id: "u3", name: "Cid" },
-  { id: "u4", name: "Dan" },
+  { id: "u1", name: "Ann", connected: true },
+  { id: "u2", name: "Bob", connected: true },
+  { id: "u3", name: "Cid", connected: true },
+  { id: "u4", name: "Dan", connected: true },
 ];
 const voting: MeetingState = { phase: "voting", endsInMs: 5000, caller: 2, reason: "body", body: 1, dead: [1], voted: [0] };
 

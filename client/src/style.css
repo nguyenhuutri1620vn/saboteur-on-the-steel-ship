@@ -7,6 +7,18 @@
 }
 * { box-sizing: border-box; }
 html, body, #app { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; overflow: hidden; }
+/* Phone browsers: no pull-to-refresh or rubber-band scroll, no double-tap zoom, no
+   long-press text selection / callout menu, no grey tap flash. Text fields stay selectable. */
+html, body {
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+input, textarea { user-select: text; -webkit-user-select: text; }
 canvas { display: block; width: 100%; height: 100%; }
 .enter {
   position: fixed;
@@ -380,3 +392,23 @@ canvas { display: block; width: 100%; height: 100%; }
   font: 700 13px system-ui, sans-serif;
 }
 .mg-breaker[data-on="1"] { background: #1f4a4a; color: #bfe8e8; border-color: var(--teal); }
+
+/* --- Mobile polish (M8) --- */
+.rotate-hint {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: calc(120px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: rgba(16, 24, 28, 0.85);
+  color: var(--text);
+  font-size: 14px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Only on touch phones held upright: the game is laid out for landscape. */
+@media (orientation: portrait) and (pointer: coarse) {
+  .rotate-hint { display: block; }
+}

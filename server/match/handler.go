@@ -51,6 +51,11 @@ type roomState struct {
 	bellsUsed map[string]int
 	meeting   *rules.Meeting
 	sabotage  rules.Sabotages
+	// M8: players whose session dropped mid-match keep their slot until this sim tick (R10).
+	reconnectUntil map[string]int64
+	// slots is the GAME_STARTED player list, fixed at start: the lobby list shrinks when
+	// a player is dropped, but slot numbers never change during a match.
+	slots []protocol.LobbyPlayer
 }
 
 // body lies where a player was eliminated until the next meeting (R4).
@@ -166,8 +171,10 @@ func (h *handler) MatchJoin(_ context.Context, logger runtime.Logger, _ *sql.DB,
 			delete(s.presences, replaced)
 			_ = dispatcher.MatchKick([]runtime.Presence{old})
 		}
-		if replaced != "" && s.started() {
-			// Same account on a new session mid-game: catch the new client up.
+		if s.started() {
+			// Only members can join mid-game (CanJoin): either the same account on a new
+			// session, or a player back inside the reconnect window (R10). Catch them up.
+			delete(s.reconnectUntil, p.GetUserId())
 			s.sim = rules.ResetInputSeq(s.sim, p.GetUserId())
 			sendGameStarted(logger, dispatcher, s, []runtime.Presence{p})
 			sendRole(logger, dispatcher, s, p)
@@ -176,9 +183,8 @@ func (h *handler) MatchJoin(_ context.Context, logger runtime.Logger, _ *sql.DB,
 			if s.dead[p.GetUserId()] {
 				sendJSON(logger, dispatcher, protocol.OpKillYou, struct{}{}, []runtime.Presence{p})
 			}
-			if s.meeting != nil {
-				sendJSON(logger, dispatcher, protocol.OpMeetingState, meetingPayload(s), []runtime.Presence{p})
-			}
+			// Always sent ("ended" if none) so a client that missed a meeting's end closes it.
+			sendJSON(logger, dispatcher, protocol.OpMeetingState, meetingPayload(s), []runtime.Presence{p})
 			sendJSON(logger, dispatcher, protocol.OpStateSabotage, sabotagePayload(s), []runtime.Presence{p})
 		}
 	}
@@ -194,23 +200,44 @@ func (h *handler) MatchLeave(_ context.Context, logger runtime.Logger, _ *sql.DB
 		delete(s.presences, sid)
 		delete(s.pendingNames, sid)
 		var removed bool
-		s.lobby, removed = rules.Leave(s.lobby, p.GetUserId(), sid)
-		if removed && s.started() {
-			s.sim = rules.RemovePlayer(s.sim, p.GetUserId())
-			delete(s.tasks, p.GetUserId())
-			// Leaving mid-game counts as eliminated with no body (R10; the 30 s
-			// reconnect window is not implemented yet).
-			s.dead[p.GetUserId()] = true
+		if s.started() {
+			// Mid-match the slot is kept for the reconnect window (R10).
+			s.lobby, removed = rules.Disconnect(s.lobby, p.GetUserId(), sid)
+			if removed {
+				if s.reconnectUntil == nil {
+					s.reconnectUntil = map[string]int64{}
+				}
+				s.reconnectUntil[p.GetUserId()] = s.sim.Tick + rules.ReconnectTicks
+				logger.Info("room %s: %s disconnected, slot kept", s.lobby.Code, p.GetUserId())
+			}
+		} else {
+			s.lobby, removed = rules.Leave(s.lobby, p.GetUserId(), sid)
 		}
 		changed = changed || removed
 	}
 	if changed {
 		broadcastLobby(logger, dispatcher, s)
-		if s.started() {
-			updateVoyageAndCheckWin(logger, dispatcher, s, true)
-		}
 	}
 	return s
+}
+
+// expireDisconnects drops players whose reconnect window ran out: they count as
+// eliminated with no body (R10).
+func expireDisconnects(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState) {
+	expired := rules.ExpiredDisconnects(s.reconnectUntil, s.sim.Tick)
+	if len(expired) == 0 {
+		return
+	}
+	for _, id := range expired {
+		delete(s.reconnectUntil, id)
+		s.lobby, _ = rules.Leave(s.lobby, id, "")
+		s.sim = rules.RemovePlayer(s.sim, id)
+		delete(s.tasks, id)
+		s.dead[id] = true
+		logger.Info("room %s: %s did not reconnect, eliminated", s.lobby.Code, id)
+	}
+	broadcastLobby(logger, dispatcher, s)
+	updateVoyageAndCheckWin(logger, dispatcher, s, true)
 }
 
 func (h *handler) MatchLoop(ctx context.Context, logger runtime.Logger, _ *sql.DB, _ runtime.NakamaModule, dispatcher runtime.MatchDispatcher, _ int64, state interface{}, messages []runtime.MatchData) interface{} {
@@ -218,6 +245,7 @@ func (h *handler) MatchLoop(ctx context.Context, logger runtime.Logger, _ *sql.D
 	s.rememberMatchID(ctx)
 	if s.started() {
 		s.sim = rules.AdvanceTick(s.sim)
+		expireDisconnects(logger, dispatcher, s)
 	}
 	for _, m := range messages {
 		h.handleMessage(logger, dispatcher, s, m)
@@ -259,6 +287,7 @@ func (h *handler) handleMessage(logger runtime.Logger, dispatcher runtime.MatchD
 		}
 		s.lobby = next
 		s.sim = rules.NewSim(s.lobby, movement.ShipLayout)
+		s.slots = lobbyPayload(s.lobby).Players
 		s.roles = rules.AssignRoles(userIDs(s.lobby), rules.SaboteurCount, forcedSaboteur(s, m.GetData()), h.intn)
 		_ = dispatcher.MatchLabelUpdate(label(s.lobby))
 		logger.Info("room %s started with %d players", s.lobby.Code, len(s.lobby.Players))
@@ -442,7 +471,9 @@ func endGame(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomS
 	}
 	logger.Info("room %s over: %s win (%s)", s.lobby.Code, over.Winner, over.Reason)
 	broadcastJSON(logger, dispatcher, protocol.OpGameOver, protocol.GameOver{Winner: over.Winner, Reason: over.Reason, Roles: reveal})
-	s.lobby = rules.ReturnToLobby(s.lobby)
+	s.lobby = rules.DropDisconnected(rules.ReturnToLobby(s.lobby))
+	s.reconnectUntil = nil
+	s.slots = nil
 	s.sim = rules.Sim{}
 	s.roles = nil
 	s.tasks = nil
@@ -502,7 +533,7 @@ func forcedSaboteur(s *roomState, data []byte) string {
 }
 
 func sendGameStarted(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s *roomState, to []runtime.Presence) {
-	b, _ := json.Marshal(protocol.GameStarted{Players: lobbyPayload(s.lobby).Players})
+	b, _ := json.Marshal(protocol.GameStarted{Players: s.slots})
 	if err := dispatcher.BroadcastMessage(protocol.OpGameStarted, b, to, nil, true); err != nil {
 		logger.Error("send GAME_STARTED: %v", err)
 	}
@@ -583,7 +614,7 @@ func (s *roomState) presenceOf(userID string) runtime.Presence {
 func lobbyPayload(l rules.Lobby) protocol.LobbyState {
 	players := make([]protocol.LobbyPlayer, len(l.Players))
 	for i, p := range l.Players {
-		players[i] = protocol.LobbyPlayer{ID: p.UserID, Name: p.Name}
+		players[i] = protocol.LobbyPlayer{ID: p.UserID, Name: p.Name, Connected: p.SessionID != ""}
 	}
 	return protocol.LobbyState{
 		Code: l.Code, Phase: string(l.Phase), HostID: l.HostID,

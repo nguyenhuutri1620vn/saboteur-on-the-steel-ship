@@ -49,7 +49,31 @@ export interface RoomEvents {
   onKilled?(): void;
   onMeeting?(state: MeetingState): void;
   onSabotage?(state: SabotageState): void;
+  /** The socket dropped mid-match; trying to rejoin within the reconnect window (R10). */
+  onReconnecting?(): void;
+  /** Rejoined. `inGame` is false if the match ended while I was away (now in the lobby). */
+  onResumed?(inGame: boolean): void;
 }
+
+/** Client side of R10: retry this often, for as long as the server keeps the slot. */
+export const RECONNECT_RETRY_MS = 2000;
+export const RECONNECT_WINDOW_MS = 30_000;
+/**
+ * Mid-match the server sends a snapshot every tick (20 Hz). Silence this long means the
+ * socket is dead even if no close event came (iOS freezes background pages and may drop
+ * the WebSocket without telling the page).
+ */
+export const STALE_MS = 4000;
+
+export interface RoomTiming {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+const realTiming: RoomTiming = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
 
 export type RoomResult = { ok: true; room: Room } | { ok: false; message: string };
 
@@ -80,26 +104,123 @@ export class Room {
   /** The meeting in progress, or null. */
   meeting: MeetingState | null = null;
   sabotage: SabotageState = { powerCut: false, boiler: null };
+  /** True while rejoining after a drop, until the server's first STATE_LOBBY. */
+  reconnecting = false;
+  private resuming = false;
+  private retrying = false;
   private left = false;
+  private lastMessageAt: number;
 
   constructor(
     private readonly conn: Connection,
     readonly matchId: string,
     readonly myUserId: string,
+    /** Sent as join metadata; only used if the match ended and I rejoin the lobby as new. */
+    readonly myName = "",
+    private readonly timing: RoomTiming = realTiming,
   ) {
-    conn.socket.onmatchdata = (d) => this.handle(d);
-    conn.socket.ondisconnect = () => {
-      if (!this.left) this.events.onDisconnect?.();
+    this.lastMessageAt = timing.now();
+    this.bind();
+  }
+
+  /**
+   * Watchdog, called about once a second and when the page becomes visible again: if a
+   * started match has gone silent, drop the socket and rejoin.
+   */
+  checkAlive(): void {
+    if (!this.started || this.reconnecting || this.left) return;
+    if (this.timing.now() - this.lastMessageAt < STALE_MS) return;
+    console.warn("no server traffic, reconnecting");
+    this.conn.socket.ondisconnect = () => {};
+    this.conn.socket.disconnect(false);
+    void this.reconnect();
+  }
+
+  private bind(): void {
+    this.conn.socket.onmatchdata = (d) => this.handle(d);
+    this.conn.socket.ondisconnect = () => {
+      if (this.left) return;
+      if (this.started) void this.reconnect();
+      else this.events.onDisconnect?.();
     };
+  }
+
+  /**
+   * Opens a new socket and rejoins the match until it works or the reconnect window
+   * closes. A join rejected by the server (slot expired) ends the attempts at once.
+   */
+  private async reconnect(): Promise<void> {
+    if (this.retrying) return;
+    this.retrying = true;
+    this.resuming = false;
+    if (!this.reconnecting) {
+      this.reconnecting = true;
+      this.events.onReconnecting?.();
+    }
+    try {
+      await this.retryJoin();
+    } finally {
+      this.retrying = false;
+    }
+  }
+
+  private async retryJoin(): Promise<void> {
+    const deadline = this.timing.now() + RECONNECT_WINDOW_MS;
+    while (!this.left && this.timing.now() < deadline) {
+      const socket = this.conn.client.createSocket(this.conn.useSSL);
+      try {
+        await socket.connect(this.conn.session, true);
+      } catch (err) {
+        console.warn("reconnect: socket failed", err);
+        socket.disconnect(false);
+        await this.timing.sleep(RECONNECT_RETRY_MS);
+        continue;
+      }
+      if (this.left) return socket.disconnect(false);
+      this.conn.socket = socket;
+      this.lastMessageAt = this.timing.now();
+      this.bind();
+      this.resuming = true;
+      try {
+        await socket.joinMatch(this.matchId, undefined, { [JOIN_META_NAME]: this.myName });
+        return; // reconnecting ends on the first STATE_LOBBY
+      } catch (err) {
+        console.warn("reconnect: join rejected", err);
+        this.resuming = false;
+        socket.disconnect(false);
+        if (isServerRejection(err)) break;
+        await this.timing.sleep(RECONNECT_RETRY_MS);
+      }
+    }
+    this.reconnecting = false;
+    if (!this.left) this.events.onDisconnect?.();
+  }
+
+  /** The first STATE_LOBBY after a rejoin says whether the match is still on. */
+  private finishResume(state: LobbyState): void {
+    this.resuming = false;
+    this.reconnecting = false;
+    const inGame = state.phase === "started";
+    if (!inGame) this.resetGame();
+    this.events.onResumed?.(inGame);
+  }
+
+  private resetGame(): void {
+    this.started = false;
+    this.role = null;
+    this.taskState = null;
+    this.meeting = null;
   }
 
   private handle(d: MatchData): void {
     if (d.match_id !== this.matchId || this.left) return;
+    this.lastMessageAt = this.timing.now();
     switch (d.op_code) {
       case OpCode.STATE_LOBBY: {
         const state = parseLobbyState(d.data);
         if (!state) return console.warn("bad STATE_LOBBY payload");
         this.lastState = state;
+        if (this.resuming) this.finishResume(state);
         this.events.onLobbyState?.(state);
         return;
       }
@@ -107,6 +228,9 @@ export class Room {
         const gs = parseGameStarted(d.data);
         if (!gs) return console.warn("bad GAME_STARTED payload");
         this.slots = gs.players;
+        // A rejoin catch-up: the game view is already up; the catch-up messages that
+        // follow (role, tasks, ghost, meeting, sabotage) refresh it.
+        if (this.resuming) return;
         this.started = true;
         this.taskState = null;
         this.voyage = 0;
@@ -145,10 +269,7 @@ export class Room {
       case OpCode.GAME_OVER: {
         const over = parseGameOver(d.data);
         if (!over) return console.warn("bad GAME_OVER payload");
-        this.started = false;
-        this.role = null;
-        this.taskState = null;
-        this.meeting = null;
+        this.resetGame();
         this.events.onGameOver?.(over);
         return;
       }
@@ -265,6 +386,11 @@ export class Room {
   }
 }
 
+/** A join refused by the match handler arrives as a socket error `{code: number, message}`. */
+function isServerRejection(err: unknown): boolean {
+  return typeof err === "object" && err !== null && typeof (err as { code?: unknown }).code === "number";
+}
+
 /** Maps an RPC or socket error to a message for the player. */
 export function roomErrorMessage(err: unknown): string {
   if (typeof err === "object" && err !== null) {
@@ -278,8 +404,9 @@ export function roomErrorMessage(err: unknown): string {
   return RoomMessages.generic;
 }
 
-async function joinById(conn: Connection, matchId: string, name: string): Promise<RoomResult> {
-  const room = new Room(conn, matchId, conn.session.user_id ?? "");
+/** Joins a match by id: used by create/join and to resume after a page reload. */
+export async function joinById(conn: Connection, matchId: string, name: string): Promise<RoomResult> {
+  const room = new Room(conn, matchId, conn.session.user_id ?? "", name);
   try {
     await conn.socket.joinMatch(matchId, undefined, { [JOIN_META_NAME]: name });
     return { ok: true, room };
