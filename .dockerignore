@@ -1,3 +1,5 @@
 *
 !server/
 !infra/nakama/local.yml
+!infra/web/playtest.conf
+!client/dist/

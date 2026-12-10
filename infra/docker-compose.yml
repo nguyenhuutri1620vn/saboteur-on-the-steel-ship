@@ -35,10 +35,40 @@ services:
         --runtime.http_key ${NAKAMA_HTTP_KEY:-defaulthttpkey}
         --console.username ${NAKAMA_CONSOLE_USER:-admin}
         --console.password ${NAKAMA_CONSOLE_PASSWORD:-localconsole}
+        --runtime.env STEELMUTINY_DEV_MODE=${STEELMUTINY_DEV_MODE:-true}
     ports:
       - "127.0.0.1:7349:7349" # gRPC: local only
       - "7350:7350" # HTTP + WebSocket: open to LAN so phones can connect
       - "127.0.0.1:7351:7351" # console: local only (default credentials)
+    restart: unless-stopped
+
+  # --- Playtest over the internet (profile "playtest"; run infra/playtest.sh) ---
+  # nginx serves client/dist and proxies /v2 + /ws to Nakama on one origin.
+  web:
+    profiles: ["playtest"]
+    build:
+      context: ..
+      dockerfile: infra/web/Dockerfile
+    depends_on:
+      - nakama
+    ports:
+      - "127.0.0.1:8080:80" # local check only; players use the tunnel URL
+    restart: unless-stopped
+
+  # ngrok tunnel to the web service. Needs a free ngrok account (no credit card):
+  # NGROK_AUTHTOKEN in infra/playtest.env; optional NGROK_DOMAIN = your free static domain.
+  # The agent dials out on port 443 only (Cloudflare quick tunnels need 7844, which some
+  # home networks block). Local agent API on 127.0.0.1:4040 (playtest.sh reads the URL there).
+  tunnel:
+    profiles: ["playtest"]
+    image: ngrok/ngrok:3.19.0-alpine
+    command: http web:80 ${NGROK_DOMAIN:+--url=${NGROK_DOMAIN}}
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    depends_on:
+      - web
+    ports:
+      - "127.0.0.1:4040:4040"
     restart: unless-stopped
 
 volumes:

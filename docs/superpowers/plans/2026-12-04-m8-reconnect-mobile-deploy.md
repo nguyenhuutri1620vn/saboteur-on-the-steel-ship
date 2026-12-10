@@ -39,6 +39,8 @@ As implemented: `client/src/core/device.ts` (wake lock, vibrate), `Room.checkAli
 
 ## Part C: playtest deploy (home machine + Cloudflare Tunnel)
 
+> **As implemented (changed):** no domain yet, and the Cloudflare quick tunnel could not connect (outbound port 7844 is blocked on the home network), so the playtest uses **ngrok** (free account, port 443). The client is served same-origin by an nginx `web` container (`infra/web/`) that also proxies `/v2` and `/ws` to Nakama (`VITE_NAKAMA_SAME_ORIGIN=true`), so one tunnel URL serves everything and Cloudflare Pages is not needed. `infra/playtest.sh [up|url|down]` generates `infra/playtest.env` (git-ignored, random keys, dev mode off), builds the client, starts the `playtest` compose profile and prints the ngrok URL. C4 (`docs/PLAYTEST.md`) is still to do after the first ngrok run.
+
 | # | Change |
 | --- | --- |
 | C1 | `infra/docker-compose.yml`: `cloudflared` service behind a `tunnel` profile, pointing at `nakama:7350`. Ports 7349/7351 stay local only. |

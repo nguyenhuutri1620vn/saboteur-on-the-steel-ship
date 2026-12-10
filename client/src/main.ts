@@ -73,7 +73,7 @@ function enterGame(root: HTMLElement, driver: GameDriver, onExit: () => void, li
   );
 }
 
-const cfg = loadNetConfig(import.meta.env, window.location.hostname);
+const cfg = loadNetConfig(import.meta.env, window.location);
 const deviceId = devDeviceId(
   getOrCreateDeviceId(safeLocalStorage(), makeId),
   window.location.search,

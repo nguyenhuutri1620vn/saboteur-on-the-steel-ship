@@ -5,3 +5,6 @@ dist/
 .DS_Store
 .superpowers/
 .playwright-mcp/
+
+# Playtest secrets (infra/playtest.sh)
+infra/playtest.env
