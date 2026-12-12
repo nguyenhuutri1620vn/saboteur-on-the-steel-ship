@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { keepScreenOn, vibrate } from "./device";
+import { keepScreenOn, lockLandscape, vibrate } from "./device";
 
 function fakeDoc() {
   const listeners = new Set<() => void>();
@@ -58,5 +58,29 @@ describe("vibrate", () => {
     const v = vi.fn(() => true);
     vibrate({ vibrate: v }, [50, 30, 50]);
     expect(v).toHaveBeenCalledWith([50, 30, 50]);
+  });
+});
+
+describe("lockLandscape", () => {
+  it("goes fullscreen, then locks landscape", async () => {
+    const calls: string[] = [];
+    const ok = await lockLandscape(
+      { requestFullscreen: async () => void calls.push("fullscreen") },
+      { orientation: { lock: async (o) => void calls.push(o) } },
+    );
+    expect(ok).toBe(true);
+    expect(calls).toEqual(["fullscreen", "landscape"]);
+  });
+
+  it("returns false without the APIs (iOS Safari)", async () => {
+    expect(await lockLandscape({}, {})).toBe(false);
+  });
+
+  it("swallows a rejected lock", async () => {
+    const ok = await lockLandscape(
+      { requestFullscreen: async () => {} },
+      { orientation: { lock: () => Promise.reject(new Error("NotSupportedError")) } },
+    );
+    expect(ok).toBe(false);
   });
 });

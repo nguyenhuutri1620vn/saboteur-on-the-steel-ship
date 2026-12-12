@@ -51,3 +51,27 @@ export function keepScreenOn(nav: WakeLockNavigator, doc: VisibilityDoc): () => 
     sentinel = null;
   };
 }
+
+interface FullscreenElementLike {
+  requestFullscreen?: () => Promise<void>;
+}
+interface OrientationScreenLike {
+  orientation?: { lock?: (o: "landscape") => Promise<void> };
+}
+
+/**
+ * Best-effort landscape lock for phones. Must run inside a user tap (the "Enter game"
+ * button). Chrome Android only locks orientation in fullscreen, so fullscreen comes
+ * first. iOS Safari supports neither: there the in-game "rotate your phone" overlay
+ * does the job. Never throws.
+ */
+export async function lockLandscape(el: FullscreenElementLike, scr: OrientationScreenLike): Promise<boolean> {
+  try {
+    if (typeof el.requestFullscreen === "function") await el.requestFullscreen();
+    if (typeof scr.orientation?.lock !== "function") return false;
+    await scr.orientation.lock("landscape");
+    return true;
+  } catch {
+    return false; // not supported, denied, or the user left fullscreen
+  }
+}

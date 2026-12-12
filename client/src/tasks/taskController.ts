@@ -37,6 +37,8 @@ export interface TaskController {
   update(me: { x: number; z: number; level: string }, nowMs: number): void;
   /** Movement speed multiplier for the next input (slow while carrying a shell). */
   speedScale(): number;
+  /** A task mini-game is open (my character shows the work pose). */
+  working(): boolean;
   /**
    * A higher-priority action for the same button (Report, Ring bell), or null.
    * Saboteurs and sailors share this button (§11).
@@ -123,6 +125,7 @@ export function createTaskController(panelRoot: HTMLElement, link: TaskLink, lay
       action.disabled = (!near && !override) || open !== null;
     },
     speedScale: () => (state.carrying ? GameConfig.carrySpeedScale : 1),
+    working: () => open !== null,
     closePanel: () => close(true),
     setOverride(o) {
       override = o;
