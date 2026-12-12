@@ -6,7 +6,7 @@ import { devDeviceId } from "./net/devPlayer";
 import { createRoom, joinById, joinRoom, type Room } from "./net/room";
 import { clearResume, loadResume, saveResume } from "./net/resumeStore";
 import type { Connection } from "./net/connection";
-import { keepScreenOn, vibrate } from "./core/device";
+import { keepScreenOn, lockLandscape, vibrate } from "./core/device";
 import { createScene } from "./render/scene";
 import { tryCreate } from "./render/tryCreate";
 import type { GameDriver } from "./game/driver";
@@ -242,8 +242,17 @@ if (sandbox && webglOk) {
   // Dev only: walk the ship without a server (movement testing on phones).
   enterGame(app, createLocalDriver(0), () => window.location.reload());
 } else {
-  mountEnterScreen(app, () => connect(cfg, deviceId), {
+  const isPhone = window.matchMedia("(pointer: coarse)").matches;
+  mountEnterScreen(
+    app,
+    () => {
+      // Inside the tap: fullscreen + landscape lock where supported (Chrome Android).
+      if (isPhone) void lockLandscape(document.documentElement, window.screen);
+      return connect(cfg, deviceId);
+    },
+    {
     fatal: webglOk ? undefined : "This device or browser cannot run 3D (WebGL). Try Chrome or Safari.",
     onConnected: (conn) => void resumeOrMenu(app, conn),
-  });
+    },
+  );
 }

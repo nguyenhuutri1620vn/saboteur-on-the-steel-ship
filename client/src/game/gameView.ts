@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { FixedLoop } from "../core/fixedLoop";
 import { quantizeAxis } from "../net/prediction";
 import { createCameraDrag } from "../input/cameraDrag";
@@ -16,6 +17,7 @@ import { encodeLook, type Role, type SabotageKind, type SabotageState, type Task
 import { mountMiniGame, type MiniGame } from "../tasks/miniGames";
 import { createTaskController, type TaskLink } from "../tasks/taskController";
 import { el } from "../ui/dom";
+import { createShipMap } from "../ui/shipMap";
 import { bellAvailable, fixStationAt, fixStations, killTarget, reportTarget } from "./actions";
 import type { GameDriver } from "./driver";
 
@@ -96,12 +98,20 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   const voyage = el("div", { className: "hud-voyage" }, el("div", { className: "voyage-track" }, voyageFill), voyageText);
   const panelRoot = el("div", { className: "minigame-root" });
   const hud = el("div", { className: "hud" });
-  const rotateHint = el("div", { className: "rotate-hint", textContent: "Turn your phone sideways for a wider view" });
+  // Landscape only: on a phone held upright this covers the whole game (CSS media query).
+  const rotateHint = el(
+    "div",
+    { className: "rotate-overlay" },
+    el("div", { className: "rotate-icon", textContent: "⟳" }),
+    el("p", { textContent: "Rotate your phone to landscape to play" }),
+  );
   const container = el("div", { className: "game" }, canvas, left, right, hud, panelRoot);
-  root.append(container);
+  // Outside the game container (its own stacking context) so it also covers meetings.
+  root.append(container, rotateHint);
   const effects = createShipEffects(layout);
   const link = gameLink ?? sandboxLink((s) => effects.play(s));
   const tasks = createTaskController(panelRoot, link, layout);
+  const shipMap = createShipMap(layout);
   const killButton = el("button", { type: "button", className: "hud-kill", textContent: "Eliminate", disabled: true });
   let saboteur = false;
   let ghost = false;
@@ -112,7 +122,9 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   let killSlot: number | null = null;
   let boilerEndsAt = 0;
   // Sabotage menu (saboteurs only, next to the red button).
-  let sabotage: SabotageState = { powerCut: false, boiler: null };
+  // Dev sandbox only: ?sandbox=1&dark=1 previews the power cut without a server.
+  const previewDark = import.meta.env.DEV && !gameLink && new URLSearchParams(window.location.search).has("dark");
+  let sabotage: SabotageState = { powerCut: previewDark, boiler: null };
   let sabotageReadyAt = performance.now() + GameConfig.sabotageGraceMs;
   let holdingValve: string | null = null;
   let fixGame: MiniGame | null = null;
@@ -150,10 +162,10 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     el("div", { className: "hud-top-left" }, spaceLabel, tasks.list, fpsLabel, netLabel),
     voyage,
     alert,
-    exit,
+    el("div", { className: "hud-top-right" }, shipMap.button, exit),
+    shipMap.panel,
     banner,
     tasks.action,
-    rotateHint,
   );
   // Perf/net overlay: always in dev builds, in production only with ?stats=1 (phone checks
   // against the budget: ≤ 150 draw calls, ≤ 150k triangles, 30 FPS).
@@ -163,15 +175,45 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  // One shadow-casting light (the sun); only characters cast, floors receive.
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x87a7b3);
   scene.fog = new THREE.Fog(0x87a7b3, 40, 160);
   const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 400);
   const sun = new THREE.DirectionalLight(0xffe2b8, 1.6);
   sun.position.set(20, 40, 10);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.camera.left = -14;
+  sun.shadow.camera.right = 14;
+  sun.shadow.camera.top = 14;
+  sun.shadow.camera.bottom = -14;
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 90;
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.02;
+  scene.add(sun.target);
+  // A soft room reflection for metal (brass, glass): built once, used by shiny materials.
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
+  scene.environment = envMap;
   const hemi = new THREE.HemisphereLight(0xcfe6f0, 0x3a2e24, 1.2);
   scene.add(sun, hemi);
   const fog = scene.fog;
+  // Power cut: the player's hand lantern (no shadows). Always in the scene so the
+  // shader light count never changes; only its intensity follows the darkness.
+  const lantern = new THREE.PointLight(0xffb066, 0, 7, 2);
+  scene.add(lantern);
+  const DAY_SKY = new THREE.Color(0x87a7b3);
+  const NIGHT_DECK = new THREE.Color(0x0b1422);
+  const NIGHT_INSIDE = new THREE.Color(0x050708);
+  const SUN_DAY = new THREE.Color(0xffe2b8);
+  const MOON = new THREE.Color(0x8fa8d8);
+  const sky = scene.background as THREE.Color;
+  let darkness = 0;
 
   const ship = createShipView(layout);
   scene.add(ship.group, effects.group);
@@ -200,6 +242,8 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   };
 
   const bodies = new Map<number, ReturnType<typeof createCharacter>>();
+  // Bodies already lying there when the match view opens (rejoin) skip the fall.
+  let firstFrame = true;
   let cam: OrbitCamera = { yaw: 0, pitch: (20 * Math.PI) / 180 };
   const keyboard = createKeyboard();
   const joystick = createJoystick(left);
@@ -235,6 +279,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
   let lastSpace = "";
   renderer.setAnimationLoop((nowMs: number) => {
     const dt = (nowMs - lastMs) / 1000;
+    const frameDt = Math.min(dt, 0.1);
     const alpha = loop.advance(dt);
     lastMs = nowMs;
     const { dx, dy } = drag.take();
@@ -242,8 +287,11 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
 
     const view = driver.me(alpha);
     const y = floorY(view.level);
-    me.object.position.set(view.x, y, view.z);
-    me.object.rotation.y = -view.heading;
+    me.setWorking(tasks.working() || fixGame !== null || holdingValve !== null);
+    me.place(view.x, y, view.z, view.heading, frameDt);
+    // The shadow camera follows me, so shadows stay sharp near the player.
+    sun.position.set(view.x + 20, y + 40, view.z + 10);
+    sun.target.position.set(view.x, y, view.z);
     tasks.update(view, nowMs);
     const others = driver.others(nowMs);
     const bodiesNow = driver.bodies();
@@ -317,6 +365,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     if (import.meta.env.DEV) container.dataset.pos = `${view.x.toFixed(2)},${view.z.toFixed(2)},${view.level}`;
     effects.setMarkers([...tasks.doableStations(), ...(ghost ? [] : fixStations(sabotage))]);
     effects.update(Math.min(dt, 0.1), nowMs);
+    ship.update(nowMs);
 
     // Other players. Only the same level is drawn (the deck plate hides the other anyway).
     const seen = new Set<number>();
@@ -325,8 +374,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
       const r = remoteFor(o.slot, o.name);
       r.character.setGhost(o.ghost);
       r.character.object.visible = o.level === view.level;
-      r.character.object.position.set(o.x, floorY(o.level), o.z);
-      r.character.object.rotation.y = -o.heading;
+      r.character.place(o.x, floorY(o.level), o.z, o.heading, frameDt);
     }
     for (const slot of [...remotes.keys()]) if (!seen.has(slot)) removeRemote(slot);
 
@@ -337,12 +385,15 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
       let mesh = bodies.get(b.slot);
       if (!mesh) {
         mesh = createCharacter(SLOT_COLORS[b.slot % SLOT_COLORS.length]!);
-        mesh.object.rotation.z = Math.PI / 2;
+        // Fall the way the player was facing, if we saw them.
+        const was = remotes.get(b.slot)?.character.object;
+        mesh.place(b.x, floorY(b.level), b.z, was ? -was.rotation.y : 0, 0);
+        mesh.fall(firstFrame);
         scene.add(mesh.object);
         bodies.set(b.slot, mesh);
       }
       mesh.object.visible = b.level === view.level;
-      mesh.object.position.set(b.x + 0.8, floorY(b.level) + 0.35, b.z);
+      mesh.place(b.x, floorY(b.level), b.z, -mesh.object.rotation.y, frameDt);
     }
     for (const [slot, mesh] of [...bodies]) {
       if (!seenBodies.has(slot)) {
@@ -363,15 +414,34 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     camera.lookAt(head);
 
     const space = spaceAt(layout, view.level, view.x, view.z);
-    // Power cut (R6): the interior goes dark; saboteurs see a little further.
-    const dark = sabotage.powerCut && space !== null && space !== "deck" && !ghost;
+    // Power cut (R6, extended): the interior and the deck go dark; saboteurs see further.
+    // Fades over ~0.5 s; the server's visibility filter switches at once.
+    const onDeck = space === "deck";
+    const cut = sabotage.powerCut && space !== null && !ghost;
+    darkness += ((cut ? 1 : 0) - darkness) * Math.min(1, frameDt * 4);
+    if (darkness < 0.001) darkness = 0;
+    const range = onDeck
+      ? saboteur
+        ? GameConfig.powerCutDeckRangeSaboteur
+        : GameConfig.powerCutDeckRangeSailor
+      : saboteur
+        ? GameConfig.powerCutRangeSaboteur
+        : GameConfig.powerCutRangeSailor;
     if (fog instanceof THREE.Fog) {
-      fog.near = dark ? 0.5 : 40;
-      fog.far = dark ? (saboteur ? GameConfig.powerCutRangeSaboteur : GameConfig.powerCutRangeSailor) + 1.5 : 160;
-      fog.color.setHex(dark ? 0x050708 : 0x87a7b3);
+      fog.near = THREE.MathUtils.lerp(40, 0.5, darkness);
+      fog.far = THREE.MathUtils.lerp(160, range + 1.5, darkness);
+      fog.color.copy(DAY_SKY).lerp(onDeck ? NIGHT_DECK : NIGHT_INSIDE, darkness);
+      sky.copy(fog.color);
     }
-    sun.intensity = dark ? 0.1 : 1.6;
-    hemi.intensity = dark ? 0.35 : 1.2;
+    sun.intensity = THREE.MathUtils.lerp(1.6, onDeck ? 0.3 : 0.1, darkness);
+    sun.color.copy(SUN_DAY).lerp(MOON, darkness);
+    ship.setLamps(!sabotage.powerCut);
+    scene.environmentIntensity = THREE.MathUtils.lerp(1, 0.15, darkness);
+    hemi.intensity = THREE.MathUtils.lerp(1.2, onDeck ? 0.3 : 0.35, darkness);
+    lantern.intensity = 2 * darkness;
+    // Held up ahead of the player: lights the way forward without blowing out the body.
+    lantern.position.set(head.x - back.x * 1.2, head.y + 0.6, head.z - back.z * 1.2);
+    shipMap.update({ me: view, space, doable: tasks.doableStations(), sabotage });
     if (space && space !== lastSpace) {
       lastSpace = space;
       spaceLabel.textContent = SPACE_NAMES[space];
@@ -384,6 +454,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
       fpsFrames = 0;
       fpsSince = nowMs;
     }
+    firstFrame = false;
     renderer.render(scene, camera);
   });
 
@@ -405,8 +476,10 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     effects.dispose();
     ship.dispose();
     me.dispose();
+    envMap.dispose();
     renderer.dispose();
     container.remove();
+    rotateHint.remove();
   };
   const leave = () => {
     if (disposed) return;
@@ -445,6 +518,7 @@ export function startGame(root: HTMLElement, driver: GameDriver, onExit: () => v
     },
     setMeeting(active) {
       if (active) {
+        shipMap.close();
         tasks.closePanel();
         closeFixGame();
         holdingValve = null;

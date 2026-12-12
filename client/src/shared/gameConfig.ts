@@ -21,6 +21,9 @@ export const GameConfig = {
   sabotageGraceMs: 15_000,
   powerCutRangeSailor: 3.5,
   powerCutRangeSaboteur: 7,
+  /** The power cut darkens the deck too (night sky). */
+  powerCutDeckRangeSailor: 6,
+  powerCutDeckRangeSaboteur: 10,
   /** Report a body within this distance (mirror rules.ReportRange). */
   reportRange: 3,
 } as const;

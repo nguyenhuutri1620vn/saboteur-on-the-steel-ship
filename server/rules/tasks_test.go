@@ -11,7 +11,7 @@ func complete(t *testing.T, pt PlayerTasks, station string, tick int64) (PlayerT
 	if err != nil {
 		t.Fatalf("start %s: %v", station, err)
 	}
-	pt, res, err := CompleteTask(pt, station, tick+100)
+	pt, res, err := CompleteTask(pt, station, tick+200)
 	if err != nil {
 		t.Fatalf("complete %s: %v", station, err)
 	}
@@ -34,10 +34,10 @@ func TestEveryPlayerGetsTheFourMVPTasks(t *testing.T) {
 
 func TestMinimumDuration(t *testing.T) {
 	pt, _ := StartTask(NewPlayerTasks(), "crows-nest", 100)
-	if _, _, err := CompleteTask(pt, "crows-nest", 139); !errors.Is(err, ErrTooFast) {
+	if _, _, err := CompleteTask(pt, "crows-nest", 219); !errors.Is(err, ErrTooFast) {
 		t.Fatalf("err = %v", err)
 	}
-	if _, res, err := CompleteTask(pt, "crows-nest", 140); err != nil || !res.TaskDone {
+	if _, res, err := CompleteTask(pt, "crows-nest", 220); err != nil || !res.TaskDone {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }
@@ -64,7 +64,7 @@ func TestOrderedStepsAndCarrying(t *testing.T) {
 	if res.TaskDone || !pt.Carrying() {
 		t.Fatalf("after shell: res=%+v carrying=%v", res, pt.Carrying())
 	}
-	pt, res = complete(t, pt, "bow-turret", 200)
+	pt, res = complete(t, pt, "bow-turret", 400)
 	if !res.TaskDone || res.Effect != "bow-turret" || pt.Carrying() {
 		t.Fatalf("after load: res=%+v carrying=%v", res, pt.Carrying())
 	}

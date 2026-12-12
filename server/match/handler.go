@@ -574,8 +574,8 @@ func sendSnapshots(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s 
 		}
 		viewer := observer(p)
 		ghostView := s.dead[p.UserID] // ghosts see everyone; the living never see ghosts (R3)
-		// Power cut (R6): shorter interior range, saboteurs see further.
-		interior := rules.InteriorRange(s.sabotage, s.roles[p.UserID], visibility.InteriorRange)
+		// Power cut (R6): shorter ranges inside and on deck, saboteurs see further.
+		interior, deck := rules.VisionRanges(s.sabotage, s.roles[p.UserID], visibility.InteriorRange, visibility.DeckRange)
 		entries = appendEntry(entries[:0], p.Slot, p.State, ghostFlag(s, p.UserID))
 		for _, o := range s.sim.Players {
 			if o.UserID == p.UserID {
@@ -585,13 +585,13 @@ func sendSnapshots(logger runtime.Logger, dispatcher runtime.MatchDispatcher, s 
 				if ghostView {
 					entries = appendEntry(entries, o.Slot, o.State, protocol.FlagGhost)
 				}
-			} else if ghostView || visibility.CanSeeRange(viewer, observer(o), movement.ShipLayout, interior) {
+			} else if ghostView || visibility.CanSeeRange(viewer, observer(o), movement.ShipLayout, interior, deck) {
 				entries = appendEntry(entries, o.Slot, o.State, 0)
 			}
 		}
 		for _, b := range s.bodies {
 			bo := visibility.Observer{X: b.x, Z: b.z, Level: b.level}
-			if ghostView || visibility.CanSeeRange(viewer, bo, movement.ShipLayout, interior) {
+			if ghostView || visibility.CanSeeRange(viewer, bo, movement.ShipLayout, interior, deck) {
 				entries = appendEntry(entries, b.slot, movement.State{X: b.x, Z: b.z, Level: b.level}, protocol.FlagBody)
 			}
 		}

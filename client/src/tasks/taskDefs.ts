@@ -15,10 +15,10 @@ export interface TaskDef {
 }
 
 export const TASKS: TaskDef[] = [
-  { id: "T01", name: "Watch for reefs", steps: ["crows-nest"], ordered: false, minMs: 2000 },
-  { id: "T04", name: "Stoke the furnace", steps: ["furnace"], ordered: false, minMs: 1500 },
-  { id: "T08", name: "Check the cargo", steps: ["crate-a", "crate-b", "crate-c"], ordered: false, minMs: 1000 },
-  { id: "T10", name: "Load the bow turret", steps: ["ammo-store", "bow-turret"], ordered: true, minMs: 1000 },
+  { id: "T01", name: "Watch for reefs", steps: ["crows-nest"], ordered: false, minMs: 6000 },
+  { id: "T04", name: "Stoke the furnace", steps: ["furnace"], ordered: false, minMs: 5000 },
+  { id: "T08", name: "Check the cargo", steps: ["crate-a", "crate-b", "crate-c"], ordered: false, minMs: 3000 },
+  { id: "T10", name: "Load the bow turret", steps: ["ammo-store", "bow-turret"], ordered: true, minMs: 3000 },
 ];
 
 /** Margin over the server minimum so network jitter never makes a completion "too fast". */

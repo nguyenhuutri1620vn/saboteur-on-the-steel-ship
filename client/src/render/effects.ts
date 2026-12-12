@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { Layout } from "../physics/layout";
 
 const SMOKE_PUFFS = 14;
@@ -28,10 +29,27 @@ export function createShipEffects(layout: Layout): ShipEffects {
 
   // Funnel(s) from decor boxes.
   let smokeOrigin = new THREE.Vector3(0, 8, 0);
-  const funnelMat = track(new THREE.MeshLambertMaterial({ color: 0x2f2f33 }));
+  // Rusty smokestack: soot-black top, rust-red body, iron bands (one merged mesh per funnel).
+  const funnelMat = track(new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
   for (const d of layout.decor) {
     const [x0, z0, x1, z1] = d.box;
-    const geo = track(new THREE.CylinderGeometry((x1 - x0) / 2, (x1 - x0) / 2, d.h, 12));
+    const r = (x1 - x0) / 2;
+    const parts: THREE.BufferGeometry[] = [];
+    const ring = (y0: number, y1: number, rr: number, hex: number) => {
+      const g = new THREE.CylinderGeometry(rr, rr, y1 - y0, 14).toNonIndexed();
+      g.deleteAttribute("uv");
+      g.translate(0, (y0 + y1) / 2 - d.h / 2, 0);
+      const c = new THREE.Color(hex);
+      const n = g.getAttribute("position").count;
+      g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3).map((_, i) => [c.r, c.g, c.b][i % 3]!), 3));
+      parts.push(g);
+    };
+    ring(0, d.h * 0.8, r, 0x6e3524);
+    ring(d.h * 0.8, d.h, r, 0x1b1b1d);
+    for (const t of [0.12, 0.4, 0.68]) ring(d.h * t, d.h * t + 0.15, r + 0.05, 0x2a2d30);
+    ring(d.h - 0.12, d.h, r + 0.08, 0x2a2d30);
+    const geo = track(mergeGeometries(parts));
+    parts.forEach((g) => g.dispose());
     const mesh = new THREE.Mesh(geo, funnelMat);
     mesh.position.set((x0 + x1) / 2, d.y0 + d.h / 2, (z0 + z1) / 2);
     group.add(mesh);
