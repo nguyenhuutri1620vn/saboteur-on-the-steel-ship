@@ -110,7 +110,21 @@ func TestPowerCutShortensInteriorRange(t *testing.T) {
 	if !CanSee(viewer, target, movement.ShipLayout) {
 		t.Fatal("normal interior range should see 5 m ahead")
 	}
-	if CanSeeRange(viewer, target, movement.ShipLayout, 3.5) {
+	if CanSeeRange(viewer, target, movement.ShipLayout, 3.5, DeckRange) {
 		t.Fatal("power cut should hide 5 m ahead")
+	}
+}
+
+func TestPowerCutShortensDeckRange(t *testing.T) {
+	viewer := Observer{X: 8, Z: -5, Level: "deck", Look: 0}
+	target := Observer{X: 16, Z: -5, Level: "deck"}
+	if !CanSee(viewer, target, movement.ShipLayout) {
+		t.Fatal("normal deck range should see 8 m ahead")
+	}
+	if CanSeeRange(viewer, target, movement.ShipLayout, InteriorRange, 6) {
+		t.Fatal("power cut should hide 8 m ahead on deck")
+	}
+	if !CanSeeRange(viewer, Observer{X: 7, Z: -4.5, Level: "deck"}, movement.ShipLayout, InteriorRange, 6) {
+		t.Fatal("the proximity bubble still works in the dark")
 	}
 }

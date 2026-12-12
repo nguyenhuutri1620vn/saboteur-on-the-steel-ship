@@ -722,7 +722,7 @@ func TestStartSendsTaskListsAndEmptyVoyage(t *testing.T) {
 func TestSailorTaskMovesVoyageAndPlaysEffect(t *testing.T) {
 	r := startedRoom(t)
 	placeAt(r, 1, "furnace")
-	doTask(r, bob, "furnace", 30)
+	doTask(r, bob, "furnace", 100)
 	if v := lastVoyage(t, r.d); v != 25 {
 		t.Fatalf("voyage = %d", v)
 	}
@@ -738,7 +738,7 @@ func TestSailorTaskMovesVoyageAndPlaysEffect(t *testing.T) {
 func TestSaboteurFakeTaskDoesNothingPublic(t *testing.T) {
 	r := startedRoom(t)
 	placeAt(r, 0, "furnace")
-	doTask(r, ann, "furnace", 30)
+	doTask(r, ann, "furnace", 100)
 	if ts := lastTaskState(t, r.d, "s1"); !ts.Tasks[1].Steps[0] {
 		t.Fatal("saboteur's private list should advance")
 	}
@@ -758,7 +758,7 @@ func TestTaskTooFastOrTooFarIsRejected(t *testing.T) {
 		t.Fatal("too-fast completion accepted")
 	}
 	// Bob is far from the crow's nest: start is ignored, so complete fails.
-	doTask(r, bob, "crows-nest", 40)
+	doTask(r, bob, "crows-nest", 120)
 	if ts := lastTaskState(t, r.d, "s2"); ts.Tasks[0].Steps[0] {
 		t.Fatal("too-far completion accepted")
 	}
@@ -770,7 +770,7 @@ func TestTaskTooFastOrTooFarIsRejected(t *testing.T) {
 func TestCarryingShellSlowsMovement(t *testing.T) {
 	r := startedRoom(t)
 	placeAt(r, 1, "ammo-store")
-	doTask(r, bob, "ammo-store", 20)
+	doTask(r, bob, "ammo-store", 60)
 	if ts := lastTaskState(t, r.d, "s2"); !ts.Carrying {
 		t.Fatalf("not carrying: %+v", ts)
 	}
@@ -789,7 +789,7 @@ func TestAllSailorTasksWinAndReturnToLobby(t *testing.T) {
 	steps := []struct {
 		station string
 		wait    int
-	}{{"crows-nest", 40}, {"furnace", 30}, {"crate-a", 20}, {"crate-b", 20}, {"crate-c", 20}, {"ammo-store", 20}, {"bow-turret", 20}}
+	}{{"crows-nest", 120}, {"furnace", 100}, {"crate-a", 60}, {"crate-b", 60}, {"crate-c", 60}, {"ammo-store", 60}, {"bow-turret", 60}}
 	for _, st := range steps {
 		placeAt(r, 1, st.station)
 		doTask(r, bob, st.station, st.wait)

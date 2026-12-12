@@ -15,9 +15,11 @@ const (
 	BoilerTicks           = 45 * 20
 	// ValveHoldTicks is how long both valves must be held together to fix S01.
 	ValveHoldTicks = 20
-	// Interior vision radius during a power cut (R6). The deck is unaffected.
-	PowerCutRangeSailor   = 3.5
-	PowerCutRangeSaboteur = 7.0
+	// Vision radius during a power cut (R6, extended 2026-12-11: the deck goes dark too).
+	PowerCutRangeSailor       = 3.5
+	PowerCutRangeSaboteur     = 7.0
+	PowerCutDeckRangeSailor   = 6.0
+	PowerCutDeckRangeSaboteur = 10.0
 )
 
 // Fix stations (in the shared layout).
@@ -186,13 +188,14 @@ func StopAll(s Sabotages, tick int64) Sabotages {
 	return NewSabotages(tick)
 }
 
-// InteriorRange is the vision limit inside the ship for a viewer of this role.
-func InteriorRange(s Sabotages, role Role, normal float64) float64 {
+// VisionRanges returns the (interior, deck) vision limits for a viewer of this role.
+// A power cut shortens both; saboteurs see further in the dark.
+func VisionRanges(s Sabotages, role Role, interior, deck float64) (float64, float64) {
 	if !s.PowerCut {
-		return normal
+		return interior, deck
 	}
 	if role == RoleSaboteur {
-		return PowerCutRangeSaboteur
+		return PowerCutRangeSaboteur, PowerCutDeckRangeSaboteur
 	}
-	return PowerCutRangeSailor
+	return PowerCutRangeSailor, PowerCutDeckRangeSailor
 }

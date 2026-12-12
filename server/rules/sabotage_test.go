@@ -44,11 +44,14 @@ func TestStartSabotageRules(t *testing.T) {
 
 func TestPowerCutFixAndRange(t *testing.T) {
 	s, _ := StartSabotage(NewSabotages(0), SabotagePowerCut, sab(1000))
-	if InteriorRange(s, RoleSailor, 10) != 3.5 || InteriorRange(s, RoleSaboteur, 10) != 7 {
-		t.Fatal("power cut ranges")
+	if i, d := VisionRanges(s, RoleSailor, 10, 18); i != 3.5 || d != 6 {
+		t.Fatalf("sailor power cut ranges %v %v", i, d)
+	}
+	if i, d := VisionRanges(s, RoleSaboteur, 10, 18); i != 7 || d != 10 {
+		t.Fatalf("saboteur power cut ranges %v %v", i, d)
 	}
 	s, err := FixPowerCut(s)
-	if err != nil || s.PowerCut || InteriorRange(s, RoleSailor, 10) != 10 {
+	if err != nil || s.PowerCut || func() bool { i, d := VisionRanges(s, RoleSailor, 10, 18); return i != 10 || d != 18 }() {
 		t.Fatalf("fix: %v", err)
 	}
 	if _, err := FixPowerCut(s); err != ErrNothingToFix {

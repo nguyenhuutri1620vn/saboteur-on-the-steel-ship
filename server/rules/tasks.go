@@ -22,10 +22,11 @@ type TaskDef struct {
 
 // MVPTasks are assigned to every player (R1). Ticks are at 20 Hz.
 var MVPTasks = []TaskDef{
-	{ID: "T01", Steps: []string{"crows-nest"}, MinTicks: 40},
-	{ID: "T04", Steps: []string{"furnace"}, MinTicks: 30, Visual: true},
-	{ID: "T08", Steps: []string{"crate-a", "crate-b", "crate-c"}, MinTicks: 20},
-	{ID: "T10", Steps: []string{"ammo-store", "bow-turret"}, Ordered: true, MinTicks: 20, Visual: true},
+	// MinTicks match the skill mini-games (~6–12 s for a skilled player).
+	{ID: "T01", Steps: []string{"crows-nest"}, MinTicks: 120},
+	{ID: "T04", Steps: []string{"furnace"}, MinTicks: 100, Visual: true},
+	{ID: "T08", Steps: []string{"crate-a", "crate-b", "crate-c"}, MinTicks: 60},
+	{ID: "T10", Steps: []string{"ammo-store", "bow-turret"}, Ordered: true, MinTicks: 60, Visual: true},
 }
 
 // CarrySpeedScale slows a player carrying a shell for T10 (§6 "move slowly while carrying").
